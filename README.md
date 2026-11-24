@@ -93,7 +93,9 @@ Tokens are stored in `~/.tangem-dashboard/` (permissions 0600), never in the rep
 
 Self-hosting the document: `npm run cimd -- https://<your-host>/path/client-metadata.json [port]` rewrites it so `client_id` matches your URL exactly. Other options: `TANGEM_CLIENT_ID` (a pre-registered client), `TANGEM_SCOPE`, and `TANGEM_CIMD_TUNNEL=1` (opt-in temporary cloudflared tunnel).
 
-> **Current status:** Tangem's authorization server currently returns **HTTP 400** for third-party client IDs. Live sign-in is **awaiting Tangem client approval**. Until then, use **DEMO** mode, or the **Import JSON** fallback: connect Tangem in an AI client that already has access, ask for your balances and activity as raw JSON, and paste the result into *MCP console → Import JSON*.
+> **Current status:** the GitHub Pages metadata document above is **accepted** by Tangem's authorization server. An authorize request with this `client_id` redirects to Tangem's *"Connect Tangem to MCP Server"* QR page. Unhosted or unknown client IDs get **HTTP 400**. The full QR → card → token → tool-call loop has not yet been verified end to end against a real wallet. Treat live mode as **beta**.
+>
+> Fallback while testing: use **DEMO** mode, or **Import JSON**. Connect Tangem in an AI client that already has access, ask for your balances and activity as raw JSON, and paste the result into *MCP console → Import JSON*.
 
 ## AI agent setup (DeepSeek)
 
@@ -165,7 +167,8 @@ Everything Tangem-specific sits in `server/adapter.js`. Exact tool names can be 
 
 ## Roadmap
 
-- [ ] Tangem client approval → verified live sign-in end to end
+- [x] CIMD client ID hosted on GitHub Pages and accepted by Tangem
+- [ ] Verified live sign-in end to end with a real wallet
 - [ ] Map confirmed Tangem MCP tool schemas (balances, activity, swap/transfer request, status)
 - [ ] Request status tracking after approving on the card
 - [ ] Historical fiat prices for tax export (instead of current-price estimates)
