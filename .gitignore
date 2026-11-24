@@ -1,0 +1,21 @@
+# dependencies
+node_modules/
+
+# local state, logs and secrets — never commit
+.env
+.env.*
+!.env.example
+.tangem-local/
+logs/
+tangem-map.json
+*.log
+
+# build / packaging artefacts
+*.tar.gz
+*.tgz
+screenshots-preview/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/

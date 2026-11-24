@@ -1,0 +1,644 @@
+// Tangem Wallet Command — frontend (vanilla JS, no build step).
+// Consumes the normalised WalletSnapshot from /api/snapshot (demo | live | import).
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const api = async (p, opt = {}) => { const r = await fetch(p, { ...opt, headers: { 'content-type': 'application/json' }, body: opt.body ? JSON.stringify(opt.body) : undefined }); const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || r.statusText), { status: r.status, body: j }); return j; };
+const usd = (v, d) => v === undefined || v === null || !isFinite(v) ? '—' : (Math.abs(v) >= 1e9 ? '$' + (v / 1e9).toFixed(2) + 'B' : Math.abs(v) >= 1e6 ? '$' + (v / 1e6).toFixed(2) + 'M' : '$' + Number(v).toLocaleString('en-GB', { minimumFractionDigits: d ?? (Math.abs(v) < 1 && v !== 0 ? 4 : 2), maximumFractionDigits: d ?? (Math.abs(v) < 1 && v !== 0 ? 4 : 2) }));
+const pct = (v, sign = true) => v === undefined || v === null || !isFinite(v) ? '—' : (sign && v > 0 ? '+' : '') + v.toFixed(2) + '%';
+const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : 'muted');
+const amt = (v) => v === undefined ? '—' : Number(v).toLocaleString('en-GB', { maximumFractionDigits: v < 1 ? 6 : v < 1000 ? 4 : 2 });
+const ago = (iso) => { if (!iso) return '—'; const s = (Date.now() - new Date(iso)) / 1000; if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + 'm ago'; if (s < 86400) return Math.floor(s / 3600) + 'h ago'; return Math.floor(s / 86400) + 'd ago'; };
+const fmtTime = (iso) => iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+const toast = (m) => { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2600); };
+
+const STABLES = new Set(['USDC', 'USDT', 'DAI', 'FDUSD', 'PYUSD', 'USDE', 'TUSD', 'USDP', 'EURC', 'USDS', 'GHO', 'FRAX']);
+const MAJORS = new Set(['BTC', 'ETH', 'SOL', 'USDT', 'USDC', 'BNB', 'XRP', 'TON', 'TRX', 'POL', 'DAI']);
+const COLORS = ['#e8b84a', '#3ee8f0', '#b794ff', '#3dff9c', '#f0a030', '#ff5d6c', '#7af4f8', '#f3d27a', '#8aa4ff', '#ff9ad5', '#9aa6bb', '#5bd1a0'];
+const STAKEABLE_IN_APP = new Set(['SOL', 'POL', 'TRX', 'TON', 'ATOM', 'ADA', 'AVAX', 'BNB', 'DOT', 'NEAR', 'APT', 'ETH']);
+
+// ── settings (persisted in localStorage) ─────────────────────────────────────
+const DEFAULT_RULES = {
+  largeOutflow: { on: true, usd: 1000, pct: 10 },
+  airdrop: { on: true },
+  unverified: { on: true },
+  newCounterparty: { on: true, minUsd: 500 },
+  spike: { on: true, factor: 3 },
+  concentration: { on: true, pct: 60 },
+  dust: { on: true, usd: 5 },
+};
+const S = {
+  mode: 'demo', snap: null, prices: {}, priceSource: '—', assets: [], yields: null, mcp: { status: 'disconnected' },
+  targets: JSON.parse(localStorage.getItem('twc.targets') || 'null'),
+  band: Number(localStorage.getItem('twc.band') || 5),
+  rules: { ...DEFAULT_RULES, ...JSON.parse(localStorage.getItem('twc.rules') || '{}') },
+  actFilter: { type: 'all', chain: 'all', asset: 'all', range: 'all', q: '' },
+  tab: 'health',
+};
+const saveSettings = () => { localStorage.setItem('twc.targets', JSON.stringify(S.targets)); localStorage.setItem('twc.band', S.band); localStorage.setItem('twc.rules', JSON.stringify(S.rules)); };
+
+// ── analysis ─────────────────────────────────────────────────────────────────
+const SCAM_RX = /(https?:|www\.|\.(com|io|app|xyz|org|net|site|top|vip|live|gift|claim|cc|me)\b|claim|reward|visit|voucher|bonus|airdrop|free\s|gift|\$\s?\d)/i;
+function classify(a) {
+  const flags = [];
+  const text = `${a.name} ${a.symbol}`;
+  if (SCAM_RX.test(text)) flags.push({ k: 'scam', why: 'Name contains a link or a "claim / reward / visit" lure — classic scam-token pattern. Never visit the site or approve anything it asks.' });
+  else if (a.verified === false && MAJORS.has(a.symbol)) flags.push({ k: 'scam', why: `Pretends to be ${a.symbol} but is not the verified contract — an impersonation token.` });
+  if (!flags.length && (a.priceUsd === null || a.priceUsd === undefined) && a.verified !== true) flags.push({ k: 'unknown', why: 'No market price and not on a verified token list — treat as worthless until proven otherwise.' });
+  if (!flags.length && a.valueUsd > 0 && a.valueUsd < S.rules.dust.usd) flags.push({ k: 'dust', why: `Worth under ${usd(S.rules.dust.usd, 0)} — dust. Often not worth the network fee to move.` });
+  return flags;
+}
+
+function enrich() {
+  const snap = S.snap; if (!snap) return;
+  S.assets = snap.assets.map((a) => {
+    const p = S.prices[a.symbol];
+    const scamish = a.verified === false;
+    const priceUsd = a.priceUsd !== undefined && (a.priceUsd === null || a.priceUsd === 0 || scamish) ? a.priceUsd : (p?.price ?? a.priceUsd);
+    const valueUsd = priceUsd ? a.amount * priceUsd : (a.valueUsd ?? 0);
+    const x = { ...a, priceUsd, valueUsd: scamish ? 0 : valueUsd, ch24: scamish ? null : p?.ch24, ch7: scamish ? null : p?.ch7, image: scamish ? null : p?.image };
+    x.flags = classify(x);
+    return x;
+  }).sort((a, b) => b.valueUsd - a.valueUsd);
+  const total = S.assets.reduce((s, a) => s + (a.valueUsd || 0), 0);
+  S.assets.forEach((a) => (a.weight = total ? (a.valueUsd / total) * 100 : 0));
+  const prev = (k) => S.assets.reduce((s, a) => s + (a[k] != null ? a.valueUsd / (1 + a[k] / 100) : a.valueUsd), 0);
+  const p24 = prev('ch24'), p7 = prev('ch7');
+  S.total = total;
+  S.ch24 = p24 ? ((total - p24) / p24) * 100 : 0; S.ch24usd = total - p24;
+  S.ch7 = p7 ? ((total - p7) / p7) * 100 : 0; S.ch7usd = total - p7;
+  S.bySymbol = groupBy(S.assets.filter((a) => a.valueUsd > 0), (a) => a.symbol);
+  S.byChain = groupBy(S.assets.filter((a) => a.valueUsd > 0), (a) => a.chain);
+  S.alerts = guardian();
+  S.health = healthScore();
+}
+function groupBy(list, key) {
+  const m = {}; for (const a of list) { const k = key(a); m[k] = m[k] || { key: k, value: 0, items: [] }; m[k].value += a.valueUsd; m[k].items.push(a); }
+  return Object.values(m).sort((a, b) => b.value - a.value);
+}
+function healthScore() {
+  let s = 100; const why = [];
+  const scams = S.assets.filter((a) => a.flags.some((f) => f.k === 'scam')).length;
+  const unknown = S.assets.filter((a) => a.flags.some((f) => f.k === 'unknown')).length;
+  const dust = S.assets.filter((a) => a.flags.some((f) => f.k === 'dust')).length;
+  if (scams) { s -= 20; why.push(`−20 scam token${scams > 1 ? 's' : ''} present`); }
+  if (unknown) { s -= Math.min(10, unknown * 5); why.push(`−${Math.min(10, unknown * 5)} unknown token${unknown > 1 ? 's' : ''}`); }
+  if (dust) { s -= 3; why.push('−3 dust balances'); }
+  const top = S.bySymbol[0]; if (top && top.value / S.total * 100 > S.rules.concentration.pct) { s -= 12; why.push(`−12 ${top.key} is ${(top.value / S.total * 100).toFixed(0)}% of the wallet`); }
+  const stable = S.assets.filter((a) => STABLES.has(a.symbol) && a.verified !== false).reduce((x, a) => x + a.valueUsd, 0) / (S.total || 1) * 100;
+  if (stable < 5) { s -= 5; why.push('−5 under 5% in stablecoins'); }
+  const high = S.alerts.filter((a) => a.sev === 'high').length; if (high) { s -= Math.min(15, high * 5); why.push(`−${Math.min(15, high * 5)} open high-severity guardian alerts`); }
+  return { score: Math.max(0, s), why, stable };
+}
+
+function guardian() {
+  const R = S.rules, out = [], acts = S.snap?.activity || [], now = Date.now();
+  const priceOf = (sym) => S.prices[sym]?.price;
+  const val = (t) => t.valueUsd ?? (t.amount && priceOf(t.asset) ? t.amount * priceOf(t.asset) : undefined);
+  const recent = acts.filter((t) => t.time && now - new Date(t.time) < 7 * 864e5);
+  if (R.largeOutflow.on) for (const t of recent.filter((t) => t.type === 'send')) {
+    const v = val(t); if (v === undefined) continue;
+    const share = (v / ((S.total || 0) + v)) * 100;
+    if (v >= R.largeOutflow.usd || share >= R.largeOutflow.pct) out.push({ sev: v >= R.largeOutflow.usd * 2 || share >= R.largeOutflow.pct * 2 ? 'high' : 'med', time: t.time, rule: 'Large outflow',
+      title: `${amt(t.amount)} ${t.asset} (${usd(v, 0)}) left the wallet`,
+      text: `That's about ${share.toFixed(0)}% of your wallet, sent on ${t.chain} to ${t.counterparty || 'an address'}${t.note ? ' — ' + t.note.toLowerCase() : ''}. If you made this transfer, all good. If not, someone may have tricked you into signing it.`,
+      todo: 'Recognise it? Mark as known. If not: revoke connected agents/dApps in Settings → Connections.' });
+  }
+  if (R.airdrop.on) for (const t of recent.filter((t) => t.type === 'receive')) {
+    const a = S.assets.find((x) => x.symbol === t.asset && x.chain === t.chain && x.verified === false) || S.assets.find((x) => x.symbol === t.asset && x.chain === t.chain) || S.assets.find((x) => x.symbol === t.asset);
+    const suspicious = t.tokenVerified === false || t.valueUsd === 0 || (t.valueUsd === null && !S.prices[t.asset]) || a?.flags?.some((f) => f.k === 'scam' || f.k === 'unknown');
+    if (!suspicious) continue;
+    const scam = a?.flags?.some((f) => f.k === 'scam');
+    out.push({ sev: scam ? 'high' : 'med', time: t.time, rule: 'New token airdrop',
+      title: `Unrequested token appeared: ${amt(t.amount)} ${t.asset}${a && a.name !== t.asset ? ` ("${a.name}")` : ''}`,
+      text: scam ? `Someone sent you a token whose name points to a website. This is a well-known scam: the site asks you to "claim" and then drains your wallet. The tokens themselves are worthless.` : `A token you never bought arrived on ${t.chain}. It has no reliable price. Most unsolicited airdrops are spam or bait.`,
+      todo: 'Do not visit any link in its name, do not swap or approve it. Hide it in the Tangem app.' });
+  }
+  if (R.unverified.on) for (const a of S.assets.filter((a) => a.flags.some((f) => f.k === 'scam') && !out.some((o) => o.title.includes(a.symbol) && o.rule === 'New token airdrop'))) {
+    out.push({ sev: 'high', time: S.snap.fetchedAt, rule: 'Scam-looking token', title: `${a.symbol} on ${a.chain} looks like a scam token`, text: a.flags[0].why, todo: 'Hide it in the Tangem app and never interact with it.' });
+  }
+  if (R.newCounterparty.on) {
+    const older = new Set(acts.filter((t) => now - new Date(t.time) >= 7 * 864e5).map((t) => t.counterparty));
+    for (const t of recent.filter((t) => t.type === 'send' && t.counterparty && !older.has(t.counterparty))) {
+      const v = val(t); if (v === undefined || v < R.newCounterparty.minUsd) continue;
+      if (out.some((o) => o.time === t.time && o.rule === 'Large outflow')) { const o = out.find((o) => o.time === t.time); o.text += ' It also went to an address you have never sent to before.'; continue; }
+      out.push({ sev: 'med', time: t.time, rule: 'New recipient', title: `First-ever payment to ${t.counterparty}`, text: `You sent ${usd(v, 0)} of ${t.asset} to an address with no previous history in this wallet. Address-poisoning scams rely on look-alike addresses.`, todo: 'Check the full address (first and last 6 characters) against the one you meant to use.' });
+    }
+  }
+  if (R.spike.on && acts.length > 5) {
+    const day = acts.filter((t) => now - new Date(t.time) < 864e5).length;
+    const span = Math.max(1, (now - new Date(acts[acts.length - 1].time)) / 864e5);
+    const avg = acts.length / span;
+    if (day >= Math.max(3, avg * R.spike.factor)) out.push({ sev: 'med', time: new Date().toISOString(), rule: 'Unusual activity', title: `${day} transactions in the last 24h (normal ≈ ${avg.toFixed(1)}/day)`, text: `Activity is ${(day / avg).toFixed(1)}× your usual pace. Bursts like this can mean a compromised connected app or a spam-token campaign.`, todo: 'Review the last 24h in the Activity tab.' });
+  }
+  if (R.concentration.on) { const top = S.bySymbol[0]; const w = top ? top.value / S.total * 100 : 0; if (w > R.concentration.pct) out.push({ sev: 'low', time: S.snap.fetchedAt, rule: 'Concentration', title: `${top.key} is ${w.toFixed(0)}% of your wallet`, text: `One asset dominates. A 20% drop in ${top.key} would cut your wallet by about ${usd(top.value * 0.2, 0)}.`, todo: 'See the Rebalance tab for a draft plan.' }); }
+  if (R.dust.on) { const d = S.assets.filter((a) => a.flags.some((f) => f.k === 'dust')); if (d.length) out.push({ sev: 'low', time: S.snap.fetchedAt, rule: 'Dust', title: `${d.length} dust balance${d.length > 1 ? 's' : ''}: ${d.map((x) => x.symbol).join(', ')}`, text: 'Tiny balances clutter the wallet. Moving them usually costs more in fees than they are worth.', todo: 'Leave them or hide them in the app.' }); }
+  const rank = { high: 0, med: 1, low: 2 };
+  return out.sort((a, b) => rank[a.sev] - rank[b.sev] || String(b.time).localeCompare(String(a.time)));
+}
+
+// ── charts (hand-rolled SVG) ─────────────────────────────────────────────────
+function donut(parts, size = 170, center = '') {
+  const total = parts.reduce((s, p) => s + p.value, 0) || 1, r = size / 2 - 14, c = 2 * Math.PI * r;
+  let off = 0;
+  const segs = parts.map((p, i) => { const len = (p.value / total) * c; const s = `<circle r="${r}" cx="${size / 2}" cy="${size / 2}" fill="none" stroke="${COLORS[i % COLORS.length]}" stroke-width="16" stroke-dasharray="${Math.max(0, len - 2)} ${c}" stroke-dashoffset="${-off}" style="filter:drop-shadow(0 0 4px ${COLORS[i % COLORS.length]}66)"/>`; off += len; return s; }).join('');
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" style="flex-shrink:0;transform:rotate(-90deg)"><circle r="${r}" cx="${size / 2}" cy="${size / 2}" fill="none" stroke="rgba(255,255,255,.05)" stroke-width="16"/>${segs}</svg>${center}`;
+}
+function ring(v, color, size = 92, label = '') {
+  const r = size / 2 - 8, c = 2 * Math.PI * r;
+  return `<div style="position:relative;width:${size}px;height:${size}px;flex-shrink:0"><svg width="${size}" height="${size}" style="transform:rotate(-90deg)"><circle r="${r}" cx="${size / 2}" cy="${size / 2}" fill="none" stroke="rgba(255,255,255,.07)" stroke-width="8"/><circle r="${r}" cx="${size / 2}" cy="${size / 2}" fill="none" stroke="${color}" stroke-width="8" stroke-linecap="round" stroke-dasharray="${(v / 100) * c} ${c}" style="filter:drop-shadow(0 0 6px ${color})"/></svg><div style="position:absolute;inset:0;display:grid;place-items:center;text-align:center"><div><div style="font-family:var(--mono);font-weight:800;font-size:${size / 4.2}px">${Math.round(v)}</div><div class="m-l">${label}</div></div></div></div>`;
+}
+const tokIc = (a, i = 0) => `<div class="tok-ic" style="background:${a.image ? 'transparent' : COLORS[i % COLORS.length]}">${a.image ? `<img src="${esc(a.image)}" alt="">` : esc(a.symbol.slice(0, 3))}</div>`;
+const panel = (o) => `<div class="panel ${o.cls || ''} ${o.span || ''}"><div class="ph"><div class="ph-l">${o.dot ? `<span class="dot ${o.dot}"></span>` : ''}<div><div class="ph-t">${o.title}</div>${o.sub ? `<div class="ph-s">${o.sub}</div>` : ''}</div></div><div class="ph-r">${o.right || ''}</div></div><div class="pb">${o.body}</div>${o.wm ? `<div class="watermark">${o.wm}</div>` : ''}</div>`;
+const sampleChip = () => (S.snap?.sample ? '<span class="chip example">Sample data</span>' : S.mode === 'import' ? '<span class="chip purple">Imported</span>' : '<span class="chip green">Live · Tangem MCP</span>');
+
+// ── TAB 1: HEALTH ────────────────────────────────────────────────────────────
+function renderHealth() {
+  const el = $('#tab-health');
+  if (!S.assets.length) { el.innerHTML = emptyState(); return; }
+  const h = S.health, flags = S.assets.filter((a) => a.flags.length);
+  const sym = S.bySymbol.slice(0, 7); const other = S.bySymbol.slice(7).reduce((s, g) => s + g.value, 0); if (other) sym.push({ key: 'Other', value: other });
+  const hc = h.score >= 80 ? 'var(--green)' : h.score >= 60 ? 'var(--amber)' : 'var(--red)';
+  el.innerHTML = `
+  <div class="grid g-health">
+    ${panel({ cls: 'core', dot: 'g', title: 'Wallet value', sub: `${esc(S.snap.wallet?.name)} · ${S.assets.length} tokens · ${S.byChain.length} networks`, right: sampleChip(), body: `
+      <div class="hero-v">${usd(S.total, 2)}</div>
+      <div class="hero-row">
+        <span class="pill"><small>24h</small><span class="${cls(S.ch24)}">${pct(S.ch24)} · ${S.ch24usd >= 0 ? '+' : ''}${usd(S.ch24usd, 0)}</span></span>
+        <span class="pill"><small>7d</small><span class="${cls(S.ch7)}">${pct(S.ch7)} · ${S.ch7usd >= 0 ? '+' : ''}${usd(S.ch7usd, 0)}</span></span>
+      </div>
+      <div class="ring-wrap">${ring(h.score, hc, 104, 'health')}
+        <div style="flex:1;min-width:0"><div class="m-l" style="margin-bottom:6px">Score breakdown</div>${h.why.length ? h.why.map((w) => `<div class="note" style="font-family:var(--mono);font-size:10px">${esc(w)}</div>`).join('') : '<div class="note up">No issues found 🎉</div>'}</div></div>
+      <div class="mini-grid" style="margin-top:12px">
+        <div class="mini"><div class="m-l">Stablecoins</div><div class="m-v cyan">${h.stable.toFixed(1)}%</div></div>
+        <div class="mini"><div class="m-l">Largest</div><div class="m-v gold">${esc(S.bySymbol[0]?.key)} ${(S.bySymbol[0]?.value / S.total * 100).toFixed(0)}%</div></div>
+        <div class="mini"><div class="m-l">Flags</div><div class="m-v ${flags.length ? 'down' : 'up'}">${flags.length}</div></div>
+      </div>` })}
+    ${panel({ cls: 'gold', dot: 'g', title: 'Allocation · token', sub: 'share of wallet value', body: `<div class="ring-wrap">${donut(sym, 168)}<div class="ring-legend">${sym.map((g, i) => `<div class="lg"><i style="background:${COLORS[i % COLORS.length]}"></i><span class="n">${esc(g.key)}</span><span>${usd(g.value, 0)}</span><span class="p">${(g.value / S.total * 100).toFixed(1)}%</span></div>`).join('')}</div></div>` })}
+    ${panel({ cls: 'cyan', dot: 'c', title: 'Allocation · network', sub: 'where your value lives', body: S.byChain.map((g) => `<div class="bar-row"><span>${esc(g.key)}</span><div class="bar"><span style="width:${(g.value / S.byChain[0].value * 100).toFixed(1)}%"></span></div><span style="text-align:right">${(g.value / S.total * 100).toFixed(1)}%</span></div>`).join('') + `<div class="note" style="margin-top:10px">${S.snap.addresses?.length || 0} addresses across ${S.byChain.length} networks with value.</div>` })}
+  </div>
+  <div class="grid g-21">
+    ${panel({ title: 'Holdings', sub: `prices: ${esc(S.priceSource)}`, right: `<span class="chip">${S.assets.length} assets</span>`, body: `<div class="tbl-wrap"><table><thead><tr><th>Token</th><th>Network</th><th class="r">Amount</th><th class="r">Price</th><th class="r">Value</th><th class="r">24h</th><th class="r">7d</th><th class="r">Weight</th><th>Status</th></tr></thead><tbody>
+      ${S.assets.map((a, i) => { const f = a.flags[0]; return `<tr class="${f?.k === 'scam' ? 'flag-scam' : ''}"><td><div class="tok">${tokIc(a, i)}<div><b>${esc(a.symbol)}</b><small>${esc(a.name)}</small></div></div></td><td>${esc(a.chain)}</td><td class="r">${amt(a.amount)}</td><td class="r">${a.priceUsd ? usd(a.priceUsd) : '—'}</td><td class="r" style="color:var(--fg)">${usd(a.valueUsd)}</td><td class="r ${cls(a.ch24)}">${pct(a.ch24)}</td><td class="r ${cls(a.ch7)}">${pct(a.ch7)}</td><td class="r">${a.weight.toFixed(1)}%</td><td>${f ? `<span class="chip ${f.k === 'scam' ? 'red' : f.k === 'unknown' ? 'amber' : 'purple'}">${f.k}</span>` : '<span class="chip green">ok</span>'}</td></tr>`; }).join('')}
+      </tbody></table></div>` })}
+    <div class="grid">
+    ${panel({ cls: flags.some((a) => a.flags[0].k === 'scam') ? 'red' : 'green', dot: flags.length ? 'bad' : 'ok', title: 'Token flags', sub: 'dust · unknown · scam-looking', right: `<span class="chip">${flags.length}</span>`, body: flags.length ? flags.map((a) => { const f = a.flags[0]; return `<div class="flag ${f.k}"><div class="ic">${f.k === 'scam' ? '!' : f.k === 'unknown' ? '?' : '·'}</div><div><h4>${esc(a.symbol)} <span class="muted" style="font-weight:500">· ${esc(a.chain)}</span> <span class="chip ${f.k === 'scam' ? 'red' : f.k === 'unknown' ? 'amber' : 'purple'}">${f.k}</span></h4><p>${esc(a.name !== a.symbol ? `"${a.name}" — ` : '')}${esc(f.why)}</p></div></div>`; }).join('') : '<div class="flag ok"><div class="ic">✓</div><div><h4>All clean</h4><p>No dust, unknown or scam-looking tokens.</p></div></div>' })}
+    ${S.snap.pay ? panel({ cls: 'purple', dot: '', title: 'Tangem Pay', sub: 'card balance (read-only)', body: `<div class="big-num purple">${usd(S.snap.pay.balanceUsd)}</div>${(S.snap.pay.transactions || []).slice(0, 3).map((t) => `<div class="kv"><label>${fmtTime(t.time)}</label><span>${esc(t.merchant || t.asset || '')} <b class="${cls(t.amountUsd)}">${usd(t.amountUsd)}</b></span></div>`).join('')}<div class="note">The MCP can read your Tangem Pay balance; it can never see card number, CVV or PIN.</div>` }) : ''}
+    </div>
+  </div>`;
+}
+
+// ── TAB 2: ACTIVITY & TAX ───────────────────────────────────────────────────
+function txValue(t) { if (t.valueUsd !== undefined && t.valueUsd !== null) return { v: t.valueUsd, est: false }; const p = S.prices[t.asset]?.price; return p && t.amount ? { v: t.amount * p, est: true } : { v: undefined, est: false }; }
+function filteredActivity() {
+  const f = S.actFilter, now = Date.now(), days = { '7d': 7, '30d': 30, '90d': 90 }[f.range];
+  return (S.snap?.activity || []).filter((t) => (f.type === 'all' || t.type === f.type) && (f.chain === 'all' || t.chain === f.chain) && (f.asset === 'all' || t.asset === f.asset || t.toAsset === f.asset) && (!days || now - new Date(t.time) < days * 864e5) && (!f.q || JSON.stringify(t).toLowerCase().includes(f.q.toLowerCase())));
+}
+function renderActivity() {
+  const el = $('#tab-activity'); const all = S.snap?.activity || [];
+  if (!S.snap) { el.innerHTML = emptyState(); return; }
+  const rows = filteredActivity(); const f = S.actFilter;
+  const chains = [...new Set(all.map((t) => t.chain))], assets = [...new Set(all.flatMap((t) => [t.asset, t.toAsset]).filter(Boolean))];
+  const sum = (type) => rows.filter((t) => t.type === type).reduce((s, t) => s + (txValue(t).v || 0), 0);
+  const byAsset = {}; for (const t of rows) { const v = txValue(t).v || 0; const k = t.asset; byAsset[k] = byAsset[k] || { in: 0, out: 0, swapOut: 0, n: 0 }; byAsset[k].n++; if (t.type === 'receive') byAsset[k].in += v; else if (t.type === 'send') byAsset[k].out += v; else if (t.type === 'swap') byAsset[k].swapOut += v; }
+  const anyEst = rows.some((t) => txValue(t).est);
+  el.innerHTML = `
+  <div class="grid g-3" style="grid-template-columns:repeat(4,1fr)">
+    ${[['Received', sum('receive'), 'up'], ['Sent', sum('send'), 'down'], ['Swapped', sum('swap'), 'cyan'], ['Transactions', rows.length, 'gold']].map(([l, v, c]) => `<div class="panel"><div class="pb" style="padding-top:12px"><div class="m-l">${l}</div><div class="big-num ${c}">${l === 'Transactions' ? v : usd(v, 0)}</div><div class="note">${l === 'Transactions' ? `${rows.filter((t) => t.type === 'swap').length} swaps · ${chains.length} networks` : 'fiat value at time of tx'}</div></div></div>`).join('')}
+  </div>
+  <div class="grid g-21">
+  ${panel({ cls: 'gold', dot: 'g', title: 'Transaction history', sub: 'sends · receives · swaps with fiat values', right: `${sampleChip()}<button class="btn sm gold" id="csvBtn">⇩ Export CSV</button>`, body: `
+    <div class="tools">
+      ${['all', 'receive', 'send', 'swap'].map((t) => `<button class="fchip ${f.type === t ? 'on' : ''}" data-ftype="${t}">${t}</button>`).join('')}
+      <span style="width:8px"></span>
+      ${['7d', '30d', '90d', 'all'].map((t) => `<button class="fchip ${f.range === t ? 'on' : ''}" data-frange="${t}">${t}</button>`).join('')}
+      <select id="fChain"><option value="all">All networks</option>${chains.map((c) => `<option ${f.chain === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+      <select id="fAsset"><option value="all">All assets</option>${assets.map((c) => `<option ${f.asset === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+      <input class="txt" id="fQ" placeholder="Search address / hash…" value="${esc(f.q)}" style="flex:1;min-width:140px">
+    </div>
+    <div class="tbl-wrap"><table><thead><tr><th>Time (local)</th><th>Type</th><th>Asset</th><th class="r">Amount</th><th class="r">Fiat value</th><th>Network</th><th>Counterparty / route</th><th>Status</th></tr></thead><tbody>
+    ${rows.length ? rows.map((t) => { const tv = txValue(t); const tc = { receive: 'green', send: 'red', swap: 'cyan' }[t.type] || ''; return `<tr><td>${fmtTime(t.time)}<br><small class="muted">${ago(t.time)}</small></td><td><span class="chip ${tc}">${t.type === 'receive' ? '↓ ' : t.type === 'send' ? '↑ ' : t.type === 'swap' ? '⇄ ' : ''}${t.type}</span></td><td><b style="color:var(--fg)">${esc(t.asset)}</b>${t.toAsset ? ` → <b style="color:var(--fg)">${esc(t.toAsset)}</b>` : ''}</td><td class="r">${t.type === 'send' ? '−' : t.type === 'receive' ? '+' : ''}${amt(t.amount)}${t.toAmount ? `<br><small class="muted">→ ${amt(t.toAmount)}</small>` : ''}</td><td class="r" style="color:var(--fg)">${tv.v === undefined ? '—' : (tv.est ? '≈ ' : '') + usd(tv.v)}</td><td>${esc(t.chain)}</td><td>${esc(t.type === 'swap' ? (t.provider ? 'via ' + t.provider : 'swap') : (t.counterparty || '—'))}${t.note ? `<br><small class="amber">${esc(t.note)}</small>` : ''}</td><td><span class="chip">${esc(t.status)}</span></td></tr>`; }).join('') : `<tr><td colspan="8"><div class="empty">No transactions match these filters</div></td></tr>`}
+    </tbody></table></div>
+    ${anyEst ? '<div class="note" style="margin-top:8px">≈ = MCP did not return a historical fiat value; estimated at today\'s price. Check before filing.</div>' : ''}` })}
+  ${panel({ cls: 'purple', dot: '', title: 'Tax summary', sub: 'by asset · filtered period', body: `<div class="tbl-wrap"><table><thead><tr><th>Asset</th><th class="r">In</th><th class="r">Out</th><th class="r">Swapped out</th><th class="r">Txs</th></tr></thead><tbody>${Object.entries(byAsset).sort((a, b) => (b[1].in + b[1].out + b[1].swapOut) - (a[1].in + a[1].out + a[1].swapOut)).map(([k, v]) => `<tr><td><b style="color:var(--fg)">${esc(k)}</b></td><td class="r up">${usd(v.in, 0)}</td><td class="r down">${usd(v.out, 0)}</td><td class="r cyan">${usd(v.swapOut, 0)}</td><td class="r">${v.n}</td></tr>`).join('')}</tbody></table></div>
+    <div class="note" style="margin-top:10px">Swaps usually count as disposals for capital-gains purposes. The CSV includes date, type, asset, amount, fiat value, network, counterparty and hash — ready for Koinly / CoinTracker or your accountant. <b>Not tax advice.</b></div>` })}
+  </div>`;
+  $$('[data-ftype]', el).forEach((b) => (b.onclick = () => { S.actFilter.type = b.dataset.ftype; renderActivity(); }));
+  $$('[data-frange]', el).forEach((b) => (b.onclick = () => { S.actFilter.range = b.dataset.frange; renderActivity(); }));
+  $('#fChain', el).onchange = (e) => { S.actFilter.chain = e.target.value; renderActivity(); };
+  $('#fAsset', el).onchange = (e) => { S.actFilter.asset = e.target.value; renderActivity(); };
+  $('#fQ', el).onchange = (e) => { S.actFilter.q = e.target.value; renderActivity(); };
+  $('#csvBtn', el).onclick = exportCsv;
+}
+function exportCsv() {
+  const rows = filteredActivity();
+  const head = ['date_utc', 'type', 'asset', 'amount', 'to_asset', 'to_amount', 'fiat_value_usd', 'fiat_estimated', 'network', 'counterparty', 'fee', 'status', 'hash', 'source'];
+  const q = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  const lines = [head.join(',')].concat(rows.map((t) => { const tv = txValue(t); return [t.time, t.type, t.asset, t.amount, t.toAsset, t.toAmount, tv.v?.toFixed(2), tv.est ? 'yes' : 'no', t.chain, t.counterparty, t.fee, t.status, t.hash, S.snap.sample ? 'SAMPLE' : S.mode].map(q).join(','); }));
+  const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `tangem-activity-${S.snap.sample ? 'SAMPLE-' : ''}${new Date().toISOString().slice(0, 10)}.csv`; a.click();
+  toast(`Exported ${rows.length} transactions`);
+}
+
+// ── TAB 3: REBALANCE ────────────────────────────────────────────────────────
+const PRESETS = {
+  'Balanced 50/30/20': { BTC: 50, ETH: 30, USDC: 10, USDT: 10 },
+  'BTC heavy': { BTC: 70, ETH: 15, USDC: 15 },
+  'Defensive': { BTC: 30, ETH: 20, USDC: 25, USDT: 25 },
+  'Current (hold)': null,
+};
+function eligible() { return S.bySymbol.filter((g) => g.items.some((a) => !a.flags.some((f) => f.k === 'scam' || f.k === 'unknown')) && g.value >= 1); }
+function ensureTargets() {
+  const el = eligible().map((g) => g.key);
+  if (!S.targets || !Object.keys(S.targets).some((k) => el.includes(k))) {
+    S.targets = {}; const has = (k) => el.includes(k);
+    if (has('BTC') && has('ETH')) { S.targets = { BTC: 45, ETH: 25 }; const st = el.filter((k) => STABLES.has(k)); st.forEach((k) => (S.targets[k] = 20 / (st.length || 1))); if (has('SOL')) S.targets.SOL = 10; else S.targets.BTC += 10; if (!st.length) S.targets.BTC += 20; }
+    else el.forEach((k) => (S.targets[k] = +(100 / el.length).toFixed(1)));
+  }
+  el.forEach((k) => (S.targets[k] = S.targets[k] ?? 0));
+}
+function plan() {
+  ensureTargets();
+  const groups = eligible(); const total = groups.reduce((s, g) => s + g.value, 0);
+  const rows = Object.keys(S.targets).map((k) => { const g = groups.find((x) => x.key === k); const cur = g ? g.value / total * 100 : 0; return { k, cur, tgt: S.targets[k] || 0, drift: cur - (S.targets[k] || 0), value: g?.value || 0, g }; }).sort((a, b) => b.value - a.value);
+  const sumT = rows.reduce((s, r) => s + r.tgt, 0);
+  // Trigger when any asset is outside the band, then bring everything back to target (ignoring <0.5% noise)
+  const triggered = rows.some((r) => Math.abs(r.drift) > S.band);
+  const over = triggered ? rows.filter((r) => r.drift > 0.5 && r.g).map((r) => ({ ...r, usd: (r.drift / 100) * total })).sort((a, b) => b.usd - a.usd) : [];
+  const under = triggered ? rows.filter((r) => r.drift < -0.5).map((r) => ({ ...r, usd: (-r.drift / 100) * total })).sort((a, b) => b.usd - a.usd) : [];
+  const swaps = [];
+  for (const o of over) for (const u of under) {
+    if (o.usd < 25) break; if (u.usd < 25) continue;
+    const v = Math.min(o.usd, u.usd); o.usd -= v; u.usd -= v;
+    const from = o.g.items.filter((a) => a.verified !== false).sort((a, b) => b.valueUsd - a.valueUsd)[0];
+    const toSame = u.g?.items.find((a) => a.chain === from.chain && a.verified !== false);
+    const to = toSame || u.g?.items.filter((a) => a.verified !== false).sort((a, b) => b.valueUsd - a.valueUsd)[0] || { symbol: u.k, chain: from.chain };
+    swaps.push({ from, to, usd: v, fromAmount: v / from.priceUsd, toAmount: S.prices[to.symbol]?.price ? v / S.prices[to.symbol].price : undefined, cross: from.chain !== to.chain });
+  }
+  return { rows, sumT, swaps, total };
+}
+function renderRebalance() {
+  const el = $('#tab-rebalance'); if (!S.assets.length) { el.innerHTML = emptyState(); return; }
+  const p = plan(); const ok = Math.abs(p.sumT - 100) < 0.5; const live = S.mode === 'live';
+  el.innerHTML = `
+  <div class="grid g-12">
+    ${panel({ cls: 'gold', dot: 'g', title: 'Target weights', sub: 'set your ideal mix', right: sampleChip(), body: `<div class="tools">${Object.keys(PRESETS).map((n) => `<button class="fchip" data-preset="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+      ${p.rows.map((r) => `<div class="tgt-row"><b style="color:var(--fg)">${esc(r.k)}</b><input type="range" min="0" max="100" step="1" value="${r.tgt}" data-tgt="${esc(r.k)}"><input class="num" type="number" min="0" max="100" step="0.5" value="${+r.tgt.toFixed(1)}" data-tgtn="${esc(r.k)}"><span class="muted" style="text-align:right">${r.cur.toFixed(1)}%</span></div>`).join('')}
+      <div class="sum-bar" style="background:${ok ? 'rgba(61,255,156,.07)' : 'rgba(255,93,108,.08)'};border:1px solid ${ok ? 'rgba(61,255,156,.3)' : 'rgba(255,93,108,.35)'}"><span class="${ok ? 'up' : 'down'}">Targets total ${p.sumT.toFixed(1)}%</span><span class="spacer"></span>${ok ? '✓ ready' : 'must equal 100%'}</div>
+      <div class="kv" style="margin-top:12px"><label>Rebalance band</label><span><input class="num" type="number" id="band" value="${S.band}" min="0" max="50" step="0.5"> % drift before acting</span></div>
+      <div class="note" style="margin-top:6px">Scam/unknown tokens are excluded. Weights are saved in this browser.</div>` })}
+    <div class="grid">
+    ${panel({ cls: 'cyan', dot: 'c', title: 'Drift', sub: 'current vs target (white tick)', body: p.rows.map((r) => `<div class="bar-row" style="grid-template-columns:70px 1fr 120px"><span>${esc(r.k)}</span><div class="bar"><span style="width:${Math.min(100, r.cur)}%;${Math.abs(r.drift) > S.band ? (r.drift > 0 ? 'background:linear-gradient(90deg,var(--gold),var(--amber))' : 'background:linear-gradient(90deg,#4a8cff,var(--cyan))') : ''}"></span><i class="tgt" style="left:${Math.min(99.5, r.tgt)}%"></i></div><span style="text-align:right">${r.cur.toFixed(1)} → ${r.tgt.toFixed(1)}% <b class="${Math.abs(r.drift) > S.band ? (r.drift > 0 ? 'amber' : 'cyan') : 'muted'}">${r.drift > 0 ? '+' : ''}${r.drift.toFixed(1)}</b></span></div>`).join('') })}
+    ${panel({ cls: 'core', dot: 'g', title: 'Proposed swaps', sub: 'drafts only · nothing is executed', right: `<span class="chip gold">${p.swaps.length} draft${p.swaps.length === 1 ? '' : 's'}</span>`, body: !ok ? '<div class="empty"><b>Fix your targets</b>Weights must add up to 100% to draft swaps</div>' : p.swaps.length ? p.swaps.map((s, i) => `
+      <div class="swap-card"><span class="chip example draft">Draft — approve on your Tangem card</span>
+        <div class="m-l">Swap ${i + 1} · ≈ ${usd(s.usd, 0)}${s.cross ? ' · cross-chain' : ''}</div>
+        <div class="swap-line"><span>${amt(s.fromAmount)} ${esc(s.from.symbol)}</span><span class="muted" style="font-size:10px">${esc(s.from.chain)}</span><span class="arrow">⇄</span><span>${s.toAmount ? '≈ ' + amt(s.toAmount) : ''} ${esc(s.to.symbol)}</span><span class="muted" style="font-size:10px">${esc(s.to.chain)}</span></div>
+        <p>Brings ${esc(s.from.symbol)} back toward target and tops up ${esc(s.to.symbol)}. ${live ? 'Clicking request sends it to your Tangem app — you check provider, fee and amount, then tap your card.' : 'In LIVE mode this creates a swap request in the Tangem app; you approve it by tapping your card.'}</p>
+        <div style="display:flex;gap:6px;margin-top:8px"><button class="btn sm ${live ? 'primary' : 'cyan'}" data-req="${i}">${live ? 'Send request to Tangem app' : 'Preview request'}</button></div>
+      </div>`).join('') : `<div class="empty"><b>Within band ✓</b>Every asset is within ±${S.band}% of its target — no swaps needed</div>` })}
+    </div>
+  </div>`;
+  const setT = (k, v) => { S.targets[k] = Math.max(0, Math.min(100, Number(v) || 0)); saveSettings(); renderRebalance(); };
+  $$('[data-tgt]', el).forEach((i) => (i.onchange = () => setT(i.dataset.tgt, i.value)));
+  $$('[data-tgtn]', el).forEach((i) => (i.onchange = () => setT(i.dataset.tgtn, i.value)));
+  $('#band', el).onchange = (e) => { S.band = Number(e.target.value) || 0; saveSettings(); renderRebalance(); };
+  $$('[data-preset]', el).forEach((b) => (b.onclick = () => {
+    const pr = PRESETS[b.dataset.preset]; const el2 = eligible().map((g) => g.key); const t = {};
+    if (!pr) { const tot = eligible().reduce((s, g) => s + g.value, 0); el2.forEach((k) => (t[k] = +(eligible().find((g) => g.key === k).value / tot * 100).toFixed(1))); }
+    else { el2.forEach((k) => (t[k] = 0)); let rest = 0; for (const [k, v] of Object.entries(pr)) { if (el2.includes(k)) t[k] = v; else rest += v; } if (rest) { const st = el2.find((k) => STABLES.has(k)) || el2[0]; t[st] += rest; } }
+    S.targets = t; saveSettings(); renderRebalance(); toast(`Preset: ${b.dataset.preset}`);
+  }));
+  $$('[data-req]', el).forEach((b) => (b.onclick = () => requestSwap(p.swaps[Number(b.dataset.req)])));
+}
+async function requestSwap(s) {
+  const values = { from: s.from.symbol, to: s.to.symbol, amount: +s.fromAmount.toPrecision(6), fromChain: s.from.chain, toChain: s.to.chain };
+  let draft = { tool: '(Tangem MCP swap tool)', args: values, missing: [] };
+  if (S.mode === 'live') { try { draft = await api('/api/live/draft', { method: 'POST', body: { kind: 'swap', values } }); } catch (e) { toast(e.message); } }
+  openModal(`<h2>Swap request</h2><div class="sub">${S.mode === 'live' ? 'Tangem MCP · request only' : 'Preview · demo mode — nothing will be sent'}</div>
+    <div class="swap-line"><span>${amt(s.fromAmount)} ${esc(s.from.symbol)}</span><span class="arrow">⇄</span><span>${esc(s.to.symbol)}</span><span class="muted" style="font-size:10px">≈ ${usd(s.usd, 0)}</span></div>
+    <div class="card-approve"><img src="/logo.svg" alt=""><div><b>You stay in control.</b><p style="margin:2px 0 0">The MCP can only <i>request</i>. The swap opens in the Tangem app with details pre-filled; you check provider, fee and amount, then tap your card to sign.</p></div></div>
+    <div class="kv"><label>MCP tool</label><span class="cyan">${esc(draft.tool || 'not mapped yet — see MCP console')}</span></div>
+    <div class="m-l" style="margin:8px 0 4px">Arguments (editable)</div><textarea id="reqArgs">${esc(JSON.stringify(draft.args, null, 2))}</textarea>
+    ${draft.missing?.length ? `<p class="amber">Required by the tool but not filled: ${draft.missing.map(esc).join(', ')}</p>` : ''}
+    <div class="row"><button class="btn" data-close>Cancel</button>${S.mode === 'live' ? `<button class="btn primary" id="reqSend" ${draft.tool ? '' : 'disabled'}>Create request in Tangem app</button>` : '<button class="btn gold" data-close>Got it</button>'}</div>`);
+  const btn = $('#reqSend'); if (btn) btn.onclick = async () => {
+    let args; try { args = JSON.parse($('#reqArgs').value); } catch { return toast('Arguments are not valid JSON'); }
+    btn.disabled = true; btn.textContent = 'Sending…';
+    try { const r = await api('/api/live/request', { method: 'POST', body: { tool: draft.tool, args, confirmed: true } }); $('#modal').insertAdjacentHTML('beforeend', `<p class="up">Request created — check your phone for the Tangem notification (or the link below).</p><pre class="code">${esc(JSON.stringify(r.parsed, null, 2))}</pre>`); btn.textContent = 'Sent ✓'; }
+    catch (e) { btn.disabled = false; btn.textContent = 'Retry'; toast(e.message); }
+  };
+}
+
+// ── TAB 4: GUARDIAN ─────────────────────────────────────────────────────────
+const RULE_LABEL = { largeOutflow: 'Large outflow', airdrop: 'New token airdrop', unverified: 'Scam-looking token', newCounterparty: 'New recipient', spike: 'Unusual activity', concentration: 'Concentration', dust: 'Dust' };
+const RULE_META = {
+  largeOutflow: ['Large outflows', (r) => `Alert when a send is over <input class="num" data-rk="largeOutflow.usd" value="${r.usd}"> USD or <input class="num" style="width:54px" data-rk="largeOutflow.pct" value="${r.pct}"> % of the wallet`],
+  airdrop: ['New token airdrops', () => 'Alert when a token you never bought shows up (spam & drainer bait)'],
+  unverified: ['Scam-looking tokens', () => 'Names with links, "claim/reward" lures, or fake USDT/ETH contracts'],
+  newCounterparty: ['New recipients', (r) => `First-time recipient over <input class="num" data-rk="newCounterparty.minUsd" value="${r.minUsd}"> USD (address-poisoning guard)`],
+  spike: ['Unusual activity', (r) => `24h transaction count over <input class="num" style="width:54px" data-rk="spike.factor" value="${r.factor}">× your normal pace`],
+  concentration: ['Concentration', (r) => `One asset above <input class="num" style="width:54px" data-rk="concentration.pct" value="${r.pct}"> % of the wallet`],
+  dust: ['Dust', (r) => `Balances under <input class="num" style="width:54px" data-rk="dust.usd" value="${r.usd}"> USD`],
+};
+function renderGuardian() {
+  const el = $('#tab-guardian'); if (!S.snap) { el.innerHTML = emptyState(); return; }
+  const al = S.alerts, high = al.filter((a) => a.sev === 'high').length, med = al.filter((a) => a.sev === 'med').length;
+  const word = high ? 'ATTENTION' : med ? 'REVIEW' : 'ALL CLEAR', wc = high ? 'var(--red)' : med ? 'var(--amber)' : 'var(--green)';
+  el.innerHTML = `
+  <div class="grid g-12">
+    <div class="grid">
+    ${panel({ cls: 'core', dot: high ? 'bad' : 'ok', title: 'Guardian status', sub: 'watching balances & activity', right: sampleChip(), body: `<div class="status-word" style="color:${wc};text-shadow:0 0 24px ${wc}66">${word}</div>
+      <div class="mini-grid" style="margin-top:12px"><div class="mini"><div class="m-l">High</div><div class="m-v down">${high}</div></div><div class="mini"><div class="m-l">Medium</div><div class="m-v amber">${med}</div></div><div class="mini"><div class="m-l">Info</div><div class="m-v cyan">${al.length - high - med}</div></div></div>
+      <div class="note" style="margin-top:10px">Guardian is read-only: it explains what it sees and suggests a next step. It can never move funds.</div>` })}
+    ${panel({ cls: 'amber', title: 'Rules', sub: 'tune thresholds · saved locally', body: Object.entries(RULE_META).map(([k, [name, desc]]) => `<div class="rule"><div class="sw ${S.rules[k].on ? 'on' : ''}" data-rule="${k}"></div><div><h5>${name}</h5><p>${desc(S.rules[k])}</p></div><span class="chip">${al.filter((a) => a.rule === RULE_LABEL[k]).length}</span></div>`).join('') })}
+    </div>
+    ${panel({ cls: 'purple', dot: '', title: 'Alerts', sub: 'plain-English explanations', right: `<span class="chip purple">${al.length}</span>`, body: al.length ? al.map((a) => `<div class="alert ${a.sev}"><span class="sev"></span><div><div style="display:flex;gap:6px;align-items:center;margin-bottom:3px"><span class="chip ${a.sev === 'high' ? 'red' : a.sev === 'med' ? 'amber' : 'cyan'}">${a.sev === 'med' ? 'medium' : a.sev === 'low' ? 'info' : 'high'}</span><span class="chip">${esc(a.rule)}</span></div><h4>${esc(a.title)}</h4><p>${esc(a.text)}</p><div class="todo">→ ${esc(a.todo)}</div></div><time>${ago(a.time)}</time></div>`).join('') : '<div class="empty"><b>All clear</b>No rule fired on the current data</div>' })}
+  </div>`;
+  $$('[data-rule]', el).forEach((s) => (s.onclick = () => { S.rules[s.dataset.rule].on = !S.rules[s.dataset.rule].on; saveSettings(); recompute(); }));
+  $$('[data-rk]', el).forEach((i) => (i.onchange = () => { const [k, f] = i.dataset.rk.split('.'); S.rules[k][f] = Number(i.value) || 0; saveSettings(); recompute(); }));
+}
+
+// ── TAB 5: YIELD ────────────────────────────────────────────────────────────
+async function loadYields() {
+  if (S.mode === 'demo' || !S.assets.length) { const r = await api('/api/yields?mode=demo').catch(() => null); S.yields = { source: 'example', options: r?.options || [] }; return; }
+  const syms = [...new Set(S.assets.filter((a) => a.valueUsd > 1).map((a) => a.symbol))], chains = [...new Set(S.assets.map((a) => a.chain))];
+  S.yields = await api(`/api/yields?symbols=${syms.join(',')}&chains=${encodeURIComponent(chains.join(','))}`).catch(() => ({ source: 'unavailable', options: [] }));
+}
+function idleYield() {
+  const opts = (S.yields?.options || []);
+  const best = (sym, chain) => opts.filter((o) => o.symbol === sym && (!chain || o.chain === chain)).sort((a, b) => b.apy - a.apy)[0] || opts.filter((o) => o.symbol === sym).sort((a, b) => b.apy - a.apy)[0];
+  return S.assets.filter((a) => a.valueUsd >= 50 && a.verified !== false && (STABLES.has(a.symbol) || STAKEABLE_IN_APP.has(a.symbol))).map((a) => ({ a, o: best(a.symbol, a.chain) })).filter((x) => x.o);
+}
+function renderYield() {
+  const el = $('#tab-yield'); if (!S.assets.length) { el.innerHTML = emptyState(); return; }
+  const ex = !S.yields || S.yields.source === 'example' || S.yields.source === 'unavailable';
+  const opts = (S.yields?.options || []);
+  const idle = idleYield();
+  const idleUsd = idle.reduce((s, x) => s + x.a.valueUsd, 0), yearly = idle.reduce((s, x) => s + x.a.valueUsd * x.o.apy / 100, 0);
+  el.innerHTML = `
+  <div class="grid g-3">
+    ${panel({ cls: 'core', dot: 'g', title: 'Idle capital', sub: 'stables & stakeable assets not earning', right: ex ? '<span class="chip example">Example rates</span>' : '<span class="chip green">DeFiLlama · live rates</span>', body: `<div class="big-num gold">${usd(idleUsd, 0)}</div><div class="note">${idle.length} positions could be earning</div>` })}
+    ${panel({ cls: 'green', dot: 'ok', title: 'Potential yearly', sub: 'at best listed APY', body: `<div class="big-num up">+${usd(yearly, 0)}</div><div class="note">≈ ${usd(yearly / 12, 0)}/month · blended ${(idleUsd ? yearly / idleUsd * 100 : 0).toFixed(2)}% APY</div>` })}
+    ${panel({ cls: 'cyan', dot: 'c', title: 'How it works', sub: 'safety first', body: `<div class="note">Native staking (SOL, POL, TRX, TON…) runs <b>inside the Tangem app</b>. DeFi options need a swap/deposit that you approve on your card. The MCP itself can only request <b>swaps and transfers</b>.</div>` })}
+  </div>
+  <div class="grid g-2">
+    ${panel({ cls: 'gold', dot: 'g', title: 'Your idle assets', sub: 'best option per holding', wm: ex ? 'EXAMPLE' : '', body: idle.length ? `<div class="tbl-wrap"><table><thead><tr><th>Holding</th><th class="r">Value</th><th>Best option</th><th class="r">APY</th><th class="r">Est. / year</th></tr></thead><tbody>${idle.map(({ a, o }, i) => `<tr><td><div class="tok">${tokIc(a, i)}<div><b>${esc(a.symbol)}</b><small>${esc(a.chain)}</small></div></div></td><td class="r">${usd(a.valueUsd, 0)}</td><td>${esc(o.project)}${o.inApp ? ' <span class="chip cyan">in app</span>' : ''}</td><td class="r up">${o.apy.toFixed(2)}%</td><td class="r gold">+${usd(a.valueUsd * o.apy / 100, 0)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty"><b>Nothing idle</b>No stables or stakeable assets found</div>' })}
+    ${panel({ cls: 'purple', title: 'Options for your tokens', sub: ex ? 'example data — not live rates' : `source: ${esc(S.yields?.source)}`, right: ex ? '<span class="chip example">Example</span>' : '', wm: ex ? 'EXAMPLE' : '', body: `<div class="tbl-wrap" style="max-height:420px"><table><thead><tr><th>Token</th><th>Network</th><th>Protocol</th><th>Type</th><th class="r">APY</th><th class="r">TVL</th><th>Risk</th></tr></thead><tbody>${opts.filter((o) => S.assets.some((a) => a.symbol === o.symbol)).sort((a, b) => b.apy - a.apy).map((o) => `<tr><td><b style="color:var(--fg)">${esc(o.symbol)}</b></td><td>${esc(o.chain)}</td><td>${esc(o.project)}</td><td>${esc(o.kind)}</td><td class="r up">${o.apy.toFixed(2)}%</td><td class="r">${o.tvlUsd ? usd(o.tvlUsd, 0) : '—'}</td><td><span class="chip ${o.risk === 'Low' ? 'green' : 'amber'}">${esc(o.risk)}</span></td></tr>`).join('')}</tbody></table></div><div class="note" style="margin-top:8px">${ex ? 'EXAMPLE rates for the demo. LIVE mode pulls real pools from DeFiLlama for the tokens in your wallet.' : 'Rates change constantly; DYOR. Not financial advice.'}</div>` })}
+  </div>`;
+}
+
+
+// ── TAB 6: DEEPSEEK AGENT ───────────────────────────────────────────────────
+const AG = { status: null, reports: [], sel: null, seen: new Set(), unseen: 0, first: true, notify: localStorage.getItem('twc.notify') === '1', ctxTimer: null };
+const shortAddr = (a) => (a && a.length > 14 ? a.slice(0, 6) + '…' + a.slice(-4) : a);
+function agentContext() {
+  if (!S.snap || !S.assets.length) return null;
+  const p = plan();
+  return {
+    mode: S.mode, sample: !!S.snap.sample, wallet: S.snap.wallet?.name, generatedAt: new Date().toISOString(), currency: 'USD',
+    totals: { valueUsd: +S.total.toFixed(2), change24hPct: +S.ch24.toFixed(2), change7dPct: +S.ch7.toFixed(2) },
+    health: { score: S.health.score, reasons: S.health.why, stablePct: +S.health.stable.toFixed(2) },
+    assets: S.assets.map((a) => ({ symbol: a.symbol, name: a.name, chain: a.chain, amount: a.amount, priceUsd: a.priceUsd ?? null, valueUsd: +(a.valueUsd || 0).toFixed(2), weightPct: +a.weight.toFixed(2), change24hPct: a.ch24 ?? null, change7dPct: a.ch7 ?? null, verified: a.verified ?? null, flags: a.flags.map((f) => f.k) })),
+    allocationByChain: S.byChain.map((g) => ({ chain: g.key, valueUsd: +g.value.toFixed(2), pct: +(g.value / S.total * 100).toFixed(2) })),
+    activity: (S.snap.activity || []).slice(0, 30).map((t) => ({ time: t.time, type: t.type, asset: t.asset, amount: t.amount, toAsset: t.toAsset, toAmount: t.toAmount, valueUsd: txValue(t).v ?? null, chain: t.chain, counterparty: shortAddr(t.counterparty), note: t.note })),
+    rebalance: { bandPct: S.band, rows: p.rows.map((r) => ({ symbol: r.k, currentPct: +r.cur.toFixed(2), targetPct: +r.tgt.toFixed(2), driftPct: +r.drift.toFixed(2) })), proposedSwaps: p.swaps.map((x) => ({ from: x.from.symbol, fromChain: x.from.chain, to: x.to.symbol, toChain: x.to.chain, usd: +x.usd.toFixed(2) })) },
+    alerts: S.alerts.map((a) => ({ severity: a.sev === 'med' ? 'medium' : a.sev, rule: a.rule, title: a.title, text: a.text, todo: a.todo })),
+    yieldSource: S.yields?.source, yieldIdeas: idleYield().map(({ a, o }) => ({ asset: a.symbol, chain: a.chain, valueUsd: +a.valueUsd.toFixed(2), project: o.project, kind: o.kind, apy: o.apy, estYearlyUsd: +(a.valueUsd * o.apy / 100).toFixed(2), example: !!o.example })),
+  };
+}
+function pushAgentContext() { clearTimeout(AG.ctxTimer); AG.ctxTimer = setTimeout(() => { const c = agentContext(); if (c) api('/api/agent/context', { method: 'POST', body: c }).catch(() => {}); }, 400); }
+setInterval(pushAgentContext, 60_000); // heartbeat: tells the server the dashboard is open
+async function agentPoll() {
+  try {
+    const [st, rp] = await Promise.all([api('/api/agent/status'), api('/api/agent/reports')]);
+    AG.status = st; const fresh = rp.reports.filter((r) => !AG.seen.has(r.id));
+    if (!AG.first) for (const r of fresh) {
+      if (r.trigger === 'auto') { toast(`Agent auto-report: ${r.summary}`); if (S.tab !== 'agent') AG.unseen++; }
+      if (AG.notify && (r.urgency === 'high' || r.urgency === 'medium') && 'Notification' in window && Notification.permission === 'granted') new Notification(`Tangem agent · ${r.urgency.toUpperCase()}`, { body: r.summary, icon: '/logo.svg', tag: r.id });
+    }
+    fresh.forEach((r) => AG.seen.add(r.id)); AG.first = false;
+    const wasLatest = !AG.sel || AG.sel === AG.reports[0]?.id;
+    if (fresh.length && (wasLatest || fresh.some((r) => r.trigger === 'manual'))) AG.sel = rp.reports[0]?.id;
+    AG.reports = rp.reports; renderAgent();
+  } catch {}
+}
+setInterval(agentPoll, 10_000);
+const urgCls = (u) => ({ high: 'red', medium: 'amber', low: 'cyan', none: 'green' }[u] || '');
+const fmtLocal = (iso) => iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' local' : '—';
+function renderAgent() {
+  const el = $('#tab-agent'); if (!el) return;
+  const b = $('#agentBadge'); if (b) { b.textContent = AG.unseen; b.classList.toggle('show', AG.unseen > 0); }
+  const st = AG.status; if (!st) { el.innerHTML = '<div class="empty">Loading agent…</div>'; return; }
+  const r = AG.reports.find((x) => x.id === AG.sel) || AG.reports[0];
+  const provLabel = st.provider === 'deepseek' ? 'DeepSeek direct' : st.provider === 'openrouter' ? 'OpenRouter → DeepSeek' : 'Sample · no key';
+  const au = st.auto;
+  el.innerHTML = `
+  <div class="grid" style="grid-template-columns:370px 1fr;align-items:start">
+    <div class="grid">
+      ${panel({ cls: 'core', dot: st.hasKey ? 'ok' : 'g', title: 'DeepSeek agent', sub: 'reads your snapshot · proposes only', right: `<span class="chip ${st.hasKey ? 'green' : 'example'}">${esc(provLabel)}</span>`, body: `
+        <button class="btn primary scan-btn" id="agScan" ${st.scanning ? 'disabled' : ''}>${st.scanning ? '<span class="spin"></span> Scanning wallet…' : '◎ Scan now'}</button>
+        <div class="kv" style="margin-top:10px"><label>Model</label><select id="agModel" ${st.hasKey ? '' : 'disabled'}>${st.models.map((m) => `<option ${m === st.model ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></div>
+        <div class="kv"><label>Wallet data</label><span>${S.snap?.sample ? '<span class="gold">Demo sample wallet</span>' : S.mode === 'live' ? '<span class="up">Live Tangem wallet</span>' : esc(S.mode)}</span></div>
+        <div class="kv"><label>Snapshot sent</label><span>${st.contextAt ? ago(st.contextAt) : '—'}</span></div>
+        ${st.lastError ? `<p class="down" style="font-family:var(--mono);font-size:10px">${esc(st.lastError)}</p>` : ''}
+        ${st.hasKey ? '' : `<div class="keynote"><b>Add a key to use real DeepSeek</b>Put <code>DEEPSEEK_API_KEY=…</code> or <code>OPENROUTER_API_KEY=…</code> in <code>.env</code> (see README) and restart. Until then, reports are a <strong class="gold">SAMPLE</strong> built locally from your dashboard data.</div>`}
+        <div class="note" style="margin-top:8px">Sends balances, allocation, flags, activity (shortened addresses), drift, alerts and yield options only. No keys or seed phrases exist in this app.</div>` })}
+      ${panel({ cls: 'amber', dot: au.enabled ? 'ok' : '', title: 'Auto-report', sub: 'server-side · while the app is open', right: `<div class="sw ${au.enabled ? 'on' : ''}" id="agAuto"></div>`, body: `
+        <div class="tools">${st.intervals.map((i) => `<button class="fchip ${au.interval === i ? 'on' : ''}" data-agint="${i}">${i}</button>`).join('')}</div>
+        <div class="kv"><label>Status</label><span class="${au.enabled ? 'up' : 'muted'}">${au.enabled ? `On · every ${esc(au.interval)}${au.intervalMs < 60000 ? ` (test ${Math.round(au.intervalMs / 1000)}s)` : ''}` : 'Off'}</span></div>
+        <div class="kv"><label>Next run</label><span id="agNext">${au.nextAt ? fmtLocal(au.nextAt) : '—'}</span></div>
+        <div class="kv"><label>Last run</label><span>${au.lastAt ? `${fmtLocal(au.lastAt)}<br><small class="muted">${esc(au.lastOutcome || '')}</small>` : '—'}</span></div>
+        <div class="rule" style="border-top:1px solid var(--line);margin-top:6px"><div class="sw ${AG.notify ? 'on' : ''}" id="agNotify"></div><div><h5>Browser notifications</h5><p>Ping me when a report is urgent (high/medium)</p></div><span></span></div>` })}
+      ${panel({ title: 'Report history', sub: 'local time', right: `<span class="chip">${AG.reports.length}</span>${AG.reports.length ? '<button class="btn sm" id="agClear">Clear</button>' : ''}`, body: AG.reports.length ? `<div class="hist">${AG.reports.map((x) => `<div class="hist-item ${r && x.id === r.id ? 'on' : ''}" data-agsel="${x.id}"><span class="dot ${x.urgency === 'high' ? 'bad' : x.urgency === 'medium' ? 'wait' : 'ok'}" style="animation:none"></span><div><div class="hi-t">${esc(x.summary)}</div><div class="hi-m">${fmtLocal(x.createdAt)} · ${x.trigger}${x.sample ? ' · SAMPLE' : ''}${x.walletSample ? ' · demo wallet' : ''}</div></div></div>`).join('')}</div>` : '<div class="empty">No reports yet — hit Scan now</div>' })}
+    </div>
+    <div class="grid">${r ? agentReportView(r) : `<div class="panel core"><div class="empty" style="padding:70px"><b>Your AI wallet analyst</b>Scan now for a health breakdown, rebalance drafts, risk warnings and yield ideas.<br>Or switch on Auto-report and get one every hour.</div></div>`}</div>
+  </div>`;
+  $('#agScan', el).onclick = agentScan;
+  const ms = $('#agModel', el); if (ms) ms.onchange = async () => { AG.status = await api('/api/agent/model', { method: 'POST', body: { model: ms.value } }); toast(`Model: ${ms.value}`); };
+  $('#agAuto', el).onclick = async () => { pushAgentContext(); AG.status = await api('/api/agent/auto', { method: 'POST', body: { enabled: !au.enabled } }); toast(AG.status.auto.enabled ? `Auto-report on · every ${AG.status.auto.interval}` : 'Auto-report off'); renderAgent(); };
+  $$('[data-agint]', el).forEach((x) => (x.onclick = async () => { AG.status = await api('/api/agent/auto', { method: 'POST', body: { interval: x.dataset.agint } }); renderAgent(); }));
+  $('#agNotify', el).onclick = async () => {
+    if (!AG.notify && 'Notification' in window && Notification.permission !== 'granted') { const p = await Notification.requestPermission(); if (p !== 'granted') return toast('Notifications blocked by the browser'); }
+    AG.notify = !AG.notify; localStorage.setItem('twc.notify', AG.notify ? '1' : '0'); renderAgent();
+  };
+  const cl = $('#agClear', el); if (cl) cl.onclick = async () => { await api('/api/agent/reports', { method: 'DELETE' }); AG.reports = []; AG.sel = null; renderAgent(); };
+  $$('[data-agsel]', el).forEach((x) => (x.onclick = () => { AG.sel = x.dataset.agsel; renderAgent(); }));
+  $$('[data-agreq]', el).forEach((x) => (x.onclick = () => agentDraftToRequest(r.rebalance[Number(x.dataset.agreq)])));
+}
+function agentReportView(r) {
+  const hc = r.health.score >= 80 ? 'var(--green)' : r.health.score >= 60 ? 'var(--amber)' : 'var(--red)';
+  return `
+  ${panel({ cls: 'core', dot: r.urgency === 'high' ? 'bad' : r.urgency === 'medium' ? 'wait' : 'ok', title: 'Agent report', sub: `${fmtLocal(r.createdAt)} · ${r.trigger} · ${r.provider === 'sample' ? 'sample generator' : esc(r.model)}${r.ms ? ` · ${(r.ms / 1000).toFixed(1)}s` : ''}`, right: `${r.sample ? '<span class="chip example">Sample report</span>' : '<span class="chip green">DeepSeek</span>'}${r.walletSample ? '<span class="chip gold">Demo wallet</span>' : ''}<span class="chip ${urgCls(r.urgency)}">Urgency · ${esc(r.urgency)}</span>`, body: `<div class="agent-summary">${esc(r.summary)}</div>` })}
+  <div class="grid g-2">
+    ${panel({ cls: 'cyan', dot: 'c', title: 'Health breakdown', sub: 'score explanation', body: `<div class="ring-wrap">${ring(r.health.score, hc, 96, 'agent score')}<div class="note" style="flex:1">${esc(r.health.explanation)}</div></div>
+      <div style="margin-top:10px">${r.health.breakdown.map((x) => `<div class="bd-row"><span class="bd-i ${x.impact < 0 ? 'down' : x.impact > 0 ? 'up' : 'muted'}">${x.impact > 0 ? '+' : ''}${x.impact}</span><div><b>${esc(x.factor)}</b><p>${esc(x.detail)}</p></div></div>`).join('') || '<div class="note">No deductions.</div>'}</div>` })}
+    ${panel({ cls: 'red', dot: r.risks.some((x) => x.severity === 'high') ? 'bad' : 'ok', title: 'Risk warnings', sub: 'plain English', right: `<span class="chip">${r.risks.length}</span>`, body: r.risks.length ? r.risks.map((x) => `<div class="alert ${x.severity === 'high' ? 'high' : x.severity === 'medium' ? 'med' : 'low'}" style="grid-template-columns:auto 1fr"><span class="sev"></span><div><h4>${esc(x.title)}</h4><p>${esc(x.detail)}</p>${x.action ? `<div class="todo">→ ${esc(x.action)}</div>` : ''}</div></div>`).join('') : '<div class="empty"><b>No risks flagged</b></div>' })}
+    ${panel({ cls: 'gold', dot: 'g', title: 'Rebalance opportunities', sub: 'drafts · approve on your Tangem card', right: `<span class="chip gold">${r.rebalance.length}</span>`, body: r.rebalance.length ? r.rebalance.map((x, i) => `<div class="swap-card"><span class="chip example draft">Draft — approve on card</span><div class="m-l">Opportunity ${i + 1} · ≈ ${usd(x.amountUsd, 0)}</div><div class="swap-line"><span>${x.fromAmount ? amt(x.fromAmount) + ' ' : ''}${esc(x.from)}</span><span class="muted" style="font-size:10px">${esc(x.fromChain || '')}</span><span class="arrow">⇄</span><span>${esc(x.to)}</span><span class="muted" style="font-size:10px">${esc(x.toChain || '')}</span></div><p>${esc(x.reason)}</p><div style="margin-top:8px"><button class="btn sm ${S.mode === 'live' ? 'primary' : 'cyan'}" data-agreq="${i}">${S.mode === 'live' ? 'Review & send to Tangem app' : 'Preview request'}</button></div></div>`).join('') : '<div class="empty"><b>No swaps needed</b>Within your rebalance band</div>' })}
+    ${panel({ cls: 'green', dot: 'ok', title: 'Yield ideas', sub: r.walletSample || r.sample ? 'based on example rates' : 'based on live rates', body: r.yield.length ? r.yield.map((y) => `<div class="flag ok"><div class="ic">%</div><div><h4>${esc(y.asset)} <span class="muted" style="font-weight:500">· ${esc(y.chain)}</span> <span class="chip green">${Number(y.estApy).toFixed(2)}% APY</span> <span class="chip gold">+${usd(y.estYearlyUsd, 0)}/yr</span></h4><p>${esc(y.idea)}</p></div></div>`).join('') : '<div class="empty">No yield ideas</div>' })}
+  </div>`;
+}
+async function agentScan() {
+  const c = agentContext(); if (!c) return toast('Load a wallet first');
+  await api('/api/agent/context', { method: 'POST', body: c });
+  if (AG.status) { AG.status.scanning = true; renderAgent(); }
+  try { const r = await api('/api/agent/scan', { method: 'POST' }); AG.seen.add(r.id); AG.sel = r.id; toast(`Report ready · urgency ${r.urgency}`); if (AG.notify && r.urgency === 'high' && 'Notification' in window && Notification.permission === 'granted') new Notification('Tangem agent · HIGH', { body: r.summary, icon: '/logo.svg' }); }
+  catch (e) { toast(e.message); }
+  await agentPoll();
+}
+function agentDraftToRequest(d) {
+  const from = S.assets.find((a) => a.symbol === d.from && a.chain === d.fromChain && a.verified !== false) || S.assets.find((a) => a.symbol === d.from && a.verified !== false);
+  if (!from || !from.priceUsd) return toast(`${d.from} not found in wallet`);
+  const to = S.assets.find((a) => a.symbol === d.to && a.chain === d.toChain) || S.assets.find((a) => a.symbol === d.to) || { symbol: d.to, chain: d.toChain || from.chain };
+  requestSwap({ from, to, usd: d.amountUsd, fromAmount: d.amountUsd / from.priceUsd, toAmount: S.prices[to.symbol]?.price ? d.amountUsd / S.prices[to.symbol].price : undefined, cross: from.chain !== to.chain });
+}
+
+// ── TAB 7: MCP CONSOLE ──────────────────────────────────────────────────────
+let consoleSel = null;
+function renderConsole() {
+  const el = $('#tab-console'); const m = S.mcp; const tools = m.tools || [];
+  const roles = ['balances', 'activity', 'addresses', 'pay', 'swap', 'transfer', 'status'];
+  el.innerHTML = `
+  <div class="grid g-3">
+    ${panel({ cls: 'core', dot: m.status === 'connected' ? 'ok' : m.status === 'error' ? 'bad' : m.status === 'disconnected' ? '' : 'wait', title: 'Tangem MCP', sub: esc(m.mcpUrl || 'https://mcp.tangem.org/mcp'), right: `<span class="chip ${m.status === 'connected' ? 'green' : m.status === 'error' ? 'red' : 'amber'}">${esc(m.status)}</span>`, body: `
+      <div class="kv"><label>Transport</label><span>${esc(m.transport || '—')}</span></div>
+      <div class="kv"><label>Server</label><span>${esc(m.serverInfo ? `${m.serverInfo.name} ${m.serverInfo.version || ''}` : '—')}</span></div>
+      <div class="kv"><label>Tools</label><span>${tools.length}</span></div>
+      ${m.authUrl ? `<p><a class="btn primary" href="${esc(m.authUrl)}" target="_blank" rel="noopener">Open Tangem authorisation (QR) ↗</a></p>` : ''}
+      ${m.error ? `<p class="down" style="font-family:var(--mono);font-size:10px">${esc(m.error)}</p>` : ''}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button class="btn sm cyan" id="cConnect">${m.status === 'connected' ? 'Reconnect' : 'Connect'}</button><button class="btn sm" id="cDisc">Disconnect</button><button class="btn sm gold" id="cImport">Import JSON</button></div>` })}
+    ${panel({ cls: 'cyan', title: 'Role mapping', sub: 'auto-detected · pin to override', span: 'span2', body: `${roles.map((r) => `<div class="kv"><label>${r}</label><span style="display:flex;gap:6px"><select data-role="${r}" style="flex:1"><option value="">${S.mcpRoles?.[r] ? `auto: ${esc(S.mcpRoles[r])}` : '— none —'}</option>${tools.map((t) => `<option ${S.mcpMap?.[r]?.tool === t.name ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select><input class="txt" data-rargs="${r}" placeholder='args JSON e.g. {"limit":100}' value='${esc(S.mcpMap?.[r]?.args ? JSON.stringify(S.mcpMap[r].args) : '')}' style="width:200px"></span></div>`).join('')}<div style="display:flex;gap:6px;margin-top:8px"><button class="btn sm primary" id="cSaveMap">Save mapping → tangem-map.json</button><button class="btn sm cyan" id="cPull">Pull live snapshot</button></div>` })}
+  </div>
+  <div class="grid g-12">
+    ${panel({ title: 'Tools', sub: 'click to inspect schema', right: `<span class="chip">${tools.length}</span>`, body: tools.length ? tools.map((t) => `<div class="tool-item ${consoleSel === t.name ? 'on' : ''}" data-tool="${esc(t.name)}"><b>${esc(t.name)}</b><p>${esc((t.description || '').slice(0, 160))}</p></div>`).join('') : '<div class="empty"><b>Not connected</b>Connect to list the Tangem MCP tools.<br>Schemas are saved to logs/tools.json</div>' })}
+    ${panel({ cls: 'purple', title: 'Run a tool', sub: 'read tools run directly · request tools need confirmation', body: consoleSel ? (() => { const t = tools.find((x) => x.name === consoleSel); return `<div class="kv"><label>Tool</label><span class="cyan">${esc(t.name)}</span></div><div class="m-l" style="margin:6px 0 4px">Input schema</div><pre class="code" style="max-height:180px">${esc(JSON.stringify(t.inputSchema, null, 2))}</pre><div class="m-l" style="margin:8px 0 4px">Arguments</div><textarea id="cArgs" style="min-height:80px">{}</textarea><div style="margin-top:8px"><button class="btn sm primary" id="cRun">Run</button></div><pre class="code" id="cOut" style="margin-top:8px">—</pre>`; })() : '<div class="empty">Select a tool on the left</div>' })}
+  </div>
+  ${panel({ title: 'Connection log', sub: 'mcp-remote / OAuth output', body: `<pre class="code" style="max-height:220px">${esc((m.log || []).join('\n') || '—')}</pre>` })}`;
+  $('#cConnect', el).onclick = () => openConnect();
+  $('#cDisc', el).onclick = async () => { S.mcp = await api('/api/live/disconnect', { method: 'POST' }); renderConsole(); updateMcpBtn(); };
+  $('#cImport', el).onclick = openImport;
+  $('#cPull', el).onclick = () => setMode('live');
+  $('#cSaveMap', el).onclick = async () => {
+    const map = {}; for (const r of roles) { const tool = $(`[data-role=${r}]`, el).value; const a = $(`[data-rargs=${r}]`, el).value.trim(); if (tool || a) { map[r] = {}; if (tool) map[r].tool = tool; if (a) { try { map[r].args = JSON.parse(a); } catch { return toast(`Args for ${r} are not valid JSON`); } } } }
+    await api('/api/live/map', { method: 'POST', body: map }); toast('Mapping saved to tangem-map.json'); pollStatus();
+  };
+  $$('[data-tool]', el).forEach((d) => (d.onclick = () => { consoleSel = d.dataset.tool; renderConsole(); }));
+  const run = $('#cRun', el); if (run) run.onclick = async () => {
+    let args; try { args = JSON.parse($('#cArgs').value || '{}'); } catch { return toast('Args must be JSON'); }
+    $('#cOut').textContent = 'Running…';
+    try { const r = await api('/api/live/call', { method: 'POST', body: { name: consoleSel, args } }); $('#cOut').textContent = JSON.stringify(r.parsed, null, 2); }
+    catch (e) { $('#cOut').textContent = 'Error: ' + e.message; }
+  };
+}
+
+// ── connect / import modals ─────────────────────────────────────────────────
+function openModal(html) { $('#modal').innerHTML = html; $('#modalBg').classList.add('show'); $$('[data-close]', $('#modal')).forEach((b) => (b.onclick = closeModal)); }
+function closeModal() { $('#modalBg').classList.remove('show'); }
+$('#modalBg').onclick = (e) => { if (e.target.id === 'modalBg') closeModal(); };
+function openConnect() {
+  openModal(`<h2>Connect Tangem MCP</h2><div class="sub">LIVE mode · ${esc(S.mcp.mcpUrl || 'https://mcp.tangem.org/mcp')}</div>
+    <p>1. Click <b>Connect</b>. A Tangem page with a <b>QR code</b> opens in your browser (valid 5 minutes).<br>2. Scan it with the Tangem app (v6.8+), choose your wallet, tap <b>Connect</b> and allow notifications.<br>3. Come back here — the dashboard switches to your real wallet.</p>
+    <div class="kv"><label>Transport</label><select id="mTransport"><option value="direct">Direct OAuth (CIMD + PKCE) — recommended</option><option value="remote">mcp-remote (Claude Desktop style)</option></select></div>
+    <div class="kv"><label>Client id</label><span class="${S.mcp.clientConfig ? 'up' : 'amber'}">${esc(S.mcp.clientConfig || 'not configured — see README “Live sign-in”')}</span></div>
+    <div id="mStatus" class="note" style="margin-top:10px"></div>
+    <div class="row"><button class="btn" data-close>Close</button><button class="btn gold" id="mImport">Import JSON instead</button><button class="btn primary" id="mGo">Connect</button></div>`);
+  $('#mImport').onclick = openImport;
+  $('#mGo').onclick = async () => { $('#mGo').disabled = true; try { S.mcp = await api('/api/live/connect', { method: 'POST', body: { transport: $('#mTransport').value } }); } catch (e) { toast(e.message); } watchConnect(); };
+  watchConnect(true);
+}
+let _watch;
+function watchConnect(once) {
+  clearInterval(_watch);
+  const tick = async () => {
+    await pollStatus(); const m = S.mcp, box = $('#mStatus'); if (!box) return clearInterval(_watch);
+    if (m.status === 'awaiting-auth' && m.authUrl && !m.autoOpened && watchConnect._opened !== m.authUrl) { watchConnect._opened = m.authUrl; window.open(m.authUrl, '_blank', 'noopener'); }
+    box.innerHTML = `<span class="dot ${m.status === 'connected' ? 'ok' : m.status === 'error' ? 'bad' : 'wait'}"></span> <b>${esc(m.status === 'awaiting-auth' ? 'waiting for you to scan the QR in the Tangem app' : m.status)}</b>${m.authUrl ? `<p><a href="${esc(m.authUrl)}" target="_blank" rel="noopener" class="btn primary">Open Tangem QR page ↗</a></p>` : ''}${m.error ? `<br><span class="down">${esc(m.error)}</span>` : ''}${m.errorCode === 'NO_CLIENT_ID' ? `<div class="keynote"><b>One-time setup needed</b>Tangem only accepts clients identified by a public <code>client-metadata.json</code> URL (CIMD). Host <code>cimd/client-metadata.json</code> (README → Live sign-in) and restart with <code>TANGEM_CLIENT_METADATA_URL=…</code>. Meanwhile use <strong>Import JSON</strong>.</div>` : ''}<pre class="code" style="max-height:120px;margin-top:6px">${esc((m.log || []).slice(-6).join('\n'))}</pre>`;
+    if (m.status === 'connected') { clearInterval(_watch); closeModal(); toast(`Connected · ${m.tools.length} tools`); setMode('live'); }
+    if (m.status === 'error') clearInterval(_watch);
+  };
+  tick(); if (!once) _watch = setInterval(tick, 1500);
+}
+function openImport() {
+  openModal(`<h2>Import wallet JSON</h2><div class="sub">fallback if live connect fails</div>
+    <p>Connect Tangem MCP in Claude Desktop / ChatGPT, ask: <i>"Return my Tangem balances and recent activity as raw JSON"</i>, and paste the result. It runs through the same adapter as LIVE mode.</p>
+    <textarea id="impTxt" placeholder='{"balances": [...], "activity": [...]}'></textarea>
+    <div class="row"><button class="btn" data-close>Cancel</button><button class="btn primary" id="impGo">Import</button></div>`);
+  $('#impGo').onclick = async () => { let j; try { j = JSON.parse($('#impTxt').value); } catch { return toast('Not valid JSON'); } try { await api('/api/import', { method: 'POST', body: j }); closeModal(); setMode('import'); } catch (e) { toast(e.message); } };
+}
+
+// ── shell: header, ticker, chips, tabs, mode ────────────────────────────────
+function emptyState() {
+  if (S.mode === 'live') return `<div class="panel core"><div class="empty" style="padding:60px"><b>Connect your Tangem wallet</b>LIVE mode reads your real balances through the Tangem MCP.<br>Every transaction still needs your card.<br><br><button class="btn primary" onclick="window.__connect()">Connect Tangem MCP</button> <button class="btn" onclick="window.__mode('demo')">Back to demo</button></div></div>`;
+  return '<div class="empty">Loading…</div>';
+}
+window.__connect = () => openConnect(); window.__mode = (m) => setMode(m);
+
+function renderShell() {
+  $('#modeToggle').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.mode === (S.mode === 'import' ? 'live' : S.mode)));
+  $('#hsTotal').textContent = S.assets.length ? usd(S.total, 0) : '—';
+  $('#hs24').innerHTML = S.assets.length ? `<span class="${cls(S.ch24)}">${pct(S.ch24)}</span>` : '—';
+  $('#hs7').innerHTML = S.assets.length ? `<span class="${cls(S.ch7)}">${pct(S.ch7)}</span>` : '—';
+  $('#hsHealth').textContent = S.health ? `${S.health.score}/100` : '—';
+  const n = (S.alerts || []).filter((a) => a.sev !== 'low').length; const b = $('#alertBadge'); b.textContent = n; b.classList.toggle('show', n > 0);
+  const t = S.assets.filter((a) => a.priceUsd && a.verified !== false).reduce((m, a) => (m[a.symbol] ? m : { ...m, [a.symbol]: a }), {});
+  const items = Object.values(t).map((a) => `<span>${esc(a.symbol)} <b>${usd(a.priceUsd)}</b> <span class="${cls(a.ch24)}">${pct(a.ch24)}</span></span>`).join('');
+  $('#ticker').innerHTML = items ? items + items : '<span>TANGEM MCP · WALLET COMMAND</span>';
+  const chips = [];
+  if (S.snap?.sample) chips.push('<span class="sess-chip sample">◆ Demo · sample data</span>');
+  else if (S.mode === 'import') chips.push('<span class="sess-chip cyan">Imported JSON</span>');
+  else if (S.snap) chips.push('<span class="sess-chip green">● Live · Tangem MCP</span>');
+  if (S.mcp.mock && S.mode === 'live') chips.push('<span class="sess-chip red">MOCK MCP · rehearsal data</span>');
+  chips.push(`<span class="sess-chip ${S.priceSource === 'coingecko' ? 'cyan' : 'gold'}">Prices · ${esc(S.priceSource)}</span>`);
+  if (S.snap) chips.push(`<span class="sess-chip">${esc(S.snap.wallet?.name || '')}</span>`, `<span class="sess-chip">Updated ${fmtTime(S.snap.fetchedAt)}</span>`);
+  chips.push('<span class="sess-chip">Read-only · transfers & swaps need your card</span>');
+  (S.snap?.errors || []).forEach((e) => chips.push(`<span class="sess-chip red" title="${esc(e)}">MCP: ${esc(e.slice(0, 60))}</span>`));
+  $('#chipsRow').innerHTML = chips.join('');
+  $('#foot').innerHTML = ['<span class="fc gold">#TangemBuild</span>', '<span class="fc cyan">Tangem Build · MCP Workshop</span>', '<span class="fc">Health · Tax · Rebalance · Guardian · Yield</span>', `<span class="fc">${S.snap?.sample ? 'Sample data' : S.mode === 'import' ? 'Imported' : 'Live wallet'}</span>`, '<span class="fc">No keys shared · approve on card</span>'].join('');
+}
+function updateMcpBtn() {
+  const m = S.mcp; $('#mcpDot').className = 'dot ' + (m.status === 'connected' ? 'ok' : m.status === 'error' ? 'bad' : m.status === 'disconnected' ? '' : 'wait');
+  $('#mcpLabel').textContent = m.status === 'connected' ? `MCP · ${m.tools?.length || 0} tools` : m.status === 'disconnected' ? 'Connect MCP' : m.status === 'awaiting-auth' ? 'Scan QR…' : `MCP ${m.status}`;
+}
+async function pollStatus() { try { const s = await api('/api/live/status'); S.mcp = s; S.mcpRoles = s.roles; S.mcpMap = s.map; updateMcpBtn(); } catch {} }
+
+function renderAll() { renderShell(); renderHealth(); renderActivity(); renderRebalance(); renderGuardian(); renderYield(); renderAgent(); if (S.tab === 'console') renderConsole(); pushAgentContext(); }
+function recompute() { enrich(); renderAll(); }
+
+async function load() {
+  try {
+    S.snap = await api(`/api/snapshot?mode=${S.mode}`);
+  } catch (e) {
+    S.snap = null; S.assets = []; S.alerts = []; S.health = null;
+    if (e.status === 409) { renderAll(); return; }
+    toast(e.message); renderAll(); return;
+  }
+  const syms = [...new Set(S.snap.assets.map((a) => a.symbol))];
+  const pr = await api(`/api/prices?symbols=${syms.join(',')}`).catch(() => ({ prices: {}, source: 'unavailable' }));
+  S.prices = pr.prices; S.priceSource = pr.source;
+  enrich();
+  await loadYields();
+  renderAll();
+}
+async function setMode(m) {
+  S.mode = m; localStorage.setItem('twc.mode', m === 'import' ? 'demo' : m);
+  if (m === 'live') { await pollStatus(); if (S.mcp.status !== 'connected') { S.snap = null; S.assets = []; S.alerts = []; S.health = null; renderAll(); if (S.mcp.status === 'disconnected' || S.mcp.status === 'error') openConnect(); return; } }
+  toast(m === 'demo' ? 'DEMO mode · sample wallet' : m === 'live' ? 'LIVE mode · reading your Tangem wallet' : 'Imported data');
+  await load();
+}
+function setTab(t) { S.tab = t; $$('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t)); $$('.tab').forEach((s) => s.classList.toggle('on', s.id === 'tab-' + t)); if (t === 'console') { pollStatus().then(renderConsole); } if (t === 'agent') { AG.unseen = 0; agentPoll(); } history.replaceState(null, '', `#${t}`); }
+
+$$('#tabs button').forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
+$$('#modeToggle button').forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
+$('#mcpBtn').onclick = () => (S.mcp.status === 'connected' ? setTab('console') : openConnect());
+$('#refreshBtn').onclick = () => load().then(() => toast('Refreshed'));
+$('#enterBtn').onclick = () => $('#splash').classList.add('go');
+try { $('#clockZone').textContent = new Intl.DateTimeFormat('en-GB', { timeZoneName: 'short' }).formatToParts(new Date()).find((p) => p.type === 'timeZoneName')?.value || 'Local'; } catch {}
+setInterval(() => { $('#clock').textContent = new Date().toLocaleTimeString('en-GB'); }, 1000);
+setInterval(() => { if (S.mcp.status !== 'connected' && S.mcp.status !== 'disconnected') pollStatus(); }, 4000);
+
+// boot
+const qs = new URLSearchParams(location.search);
+if (qs.has('nosplash')) $('#splash').classList.add('go');
+const hashTab = location.hash.slice(1); if (hashTab && $(`#tab-${hashTab}`)) setTab(hashTab);
+await pollStatus();
+await setMode(qs.get('mode') || 'demo');
+agentPoll();

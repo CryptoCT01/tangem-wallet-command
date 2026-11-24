@@ -1,0 +1,38 @@
+{
+  "name": "tangem-wallet-command",
+  "version": "1.1.0",
+  "description": "All-in-one Tangem wallet command centre built on Tangem MCP: health, activity & tax, rebalance, guardian alerts, yield finder and a DeepSeek AI agent.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "probe": "node server/probe.js",
+    "mock": "TANGEM_MCP_MOCK=1 node server/index.js",
+    "mock-llm": "node server/mock-llm.js",
+    "cimd": "node server/make-cimd.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "mcp-remote": "^0.16.7"
+  },
+  "author": "CryptoCT01",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CryptoCT01/tangem-wallet-command.git"
+  },
+  "homepage": "https://github.com/CryptoCT01/tangem-wallet-command#readme",
+  "keywords": [
+    "tangem",
+    "mcp",
+    "model-context-protocol",
+    "crypto",
+    "wallet",
+    "dashboard",
+    "deepseek",
+    "self-custody"
+  ]
+}

@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tangem Wallet Command · MCP</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700;800&family=Manrope:wght@400;500;600;700;800&family=Orbitron:wght@700;800&family=Syne:wght@600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="floor-x"><div class="b b1"></div><div class="b b2"></div></div>
+<div class="hud tl"></div><div class="hud tr"></div><div class="hud bl"></div><div class="hud br"></div>
+
+<!-- SPLASH -->
+<div id="splash">
+  <div class="xbeams"><div class="b b1"></div><div class="b b2"></div></div>
+  <div class="splash-kicker">Tangem Build · MCP Workshop</div>
+  <div class="splash-title"><span class="g">WALLET</span><br><span class="c">COMMAND</span></div>
+  <div class="splash-sub">One cockpit for your Tangem wallet — health, tax, rebalance, guardian &amp; yield. Read by the Tangem MCP, every transaction approved on your card.</div>
+  <div class="splash-pills"><span class="sp">Health</span><span class="sp">Activity &amp; tax</span><span class="sp">Rebalance</span><span class="sp">Guardian</span><span class="sp">Yield</span><span class="sp">AI agent</span></div>
+  <button class="enter" id="enterBtn">Enter cockpit</button>
+  <div class="splash-trust">No keys shared · read-only by default · requests open in the Tangem app</div>
+</div>
+
+<!-- TICKER -->
+<div class="ticker"><div class="ticker-track" id="ticker"></div></div>
+
+<!-- HEADER -->
+<header class="top">
+  <div class="brand">
+    <img src="/logo.svg" alt="" class="logo">
+    <div><h1>TANGEM</h1><small>Wallet command · MCP</small></div>
+  </div>
+  <div class="mode-toggle" id="modeToggle" role="tablist" aria-label="Data mode">
+    <button data-mode="demo" class="on">Demo</button>
+    <button data-mode="live">Live</button>
+  </div>
+  <div class="hstat"><div class="hs-l">Wallet value</div><div class="hs-v gold" id="hsTotal">—</div></div>
+  <div class="hstat"><div class="hs-l">24h</div><div class="hs-v" id="hs24">—</div></div>
+  <div class="hstat"><div class="hs-l">7d</div><div class="hs-v" id="hs7">—</div></div>
+  <div class="hstat"><div class="hs-l">Health</div><div class="hs-v cyan" id="hsHealth">—</div></div>
+  <div class="spacer"></div>
+  <button class="btn mcp-btn" id="mcpBtn"><span class="dot" id="mcpDot"></span><span id="mcpLabel">MCP offline</span></button>
+  <button class="btn" id="refreshBtn" title="Refresh">Refresh</button>
+  <div class="clock-box"><div class="t" id="clock">--:--:--</div><div class="z" id="clockZone">Local</div></div>
+</header>
+
+<div class="chips-row" id="chipsRow"></div>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="health" class="on"><b>01</b> Wallet health</button>
+  <button data-tab="activity"><b>02</b> Activity &amp; tax</button>
+  <button data-tab="rebalance"><b>03</b> Rebalance</button>
+  <button data-tab="guardian"><b>04</b> Guardian <span class="badge" id="alertBadge"></span></button>
+  <button data-tab="yield"><b>05</b> Yield finder</button>
+  <button data-tab="agent" class="agent-tab"><b>06</b> AI agent <span class="badge cyanb" id="agentBadge"></span></button>
+  <button data-tab="console" class="ghost"><b>⚙</b> MCP console</button>
+</nav>
+
+<main id="main">
+  <section id="tab-health" class="tab on"></section>
+  <section id="tab-activity" class="tab"></section>
+  <section id="tab-rebalance" class="tab"></section>
+  <section id="tab-guardian" class="tab"></section>
+  <section id="tab-yield" class="tab"></section>
+  <section id="tab-agent" class="tab"></section>
+  <section id="tab-console" class="tab"></section>
+</main>
+
+<footer class="foot" id="foot"></footer>
+
+<!-- MODAL -->
+<div class="modal-bg" id="modalBg"><div class="modal" id="modal"></div></div>
+<div class="toast" id="toast"></div>
+
+<script src="/app.js" type="module"></script>
+</body>
+</html>

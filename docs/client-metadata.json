@@ -1,0 +1,18 @@
+{
+  "client_id": "https://cryptoct01.github.io/tangem-wallet-command/client-metadata.json",
+  "client_name": "Tangem Wallet Command",
+  "redirect_uris": [
+    "http://127.0.0.1:8787/oauth/callback",
+    "http://localhost:8787/oauth/callback"
+  ],
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "token_endpoint_auth_method": "none",
+  "software_id": "tangem-wallet-command",
+  "software_version": "1.1.0"
+}
