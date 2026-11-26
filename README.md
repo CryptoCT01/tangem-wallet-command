@@ -37,7 +37,7 @@ Your Tangem card keeps your keys offline. This project gives the **wallet itself
 | **06 AI agent** | A DeepSeek analyst. Use **Scan now** for a one-off report, or **Auto-report** (15m / 1h / 4h / daily) for scheduled ones. Each report covers health, risks, yield ideas and rebalance drafts that hand off to the approve-on-card flow. Includes report history and optional browser notifications. |
 | **⚙ MCP console** | Connection status, every Tangem tool and its schema, a runner for read-only tools, and a role mapping (which tool feeds which tab). |
 
-Also included: a **DEMO / LIVE** toggle, live prices (CoinGecko, with offline fallback), a price ticker, a splash screen, and a local mock MCP and mock LLM for rehearsals.
+Also included: a **DEMO / LIVE** toggle, a live price ticker (CoinGecko, with a Binance public-ticker fallback, refreshed every 60 seconds), info “i” buttons on every section, a splash screen, and a local mock MCP and mock LLM for rehearsals.
 
 ## Screenshots
 
@@ -161,6 +161,7 @@ server/sample-data.js   fictional demo wallet (SAMPLE)
 server/mock-*.js        mock Tangem MCP and mock LLM for rehearsals
 cimd/                   Client ID Metadata Document
 docs/                   screenshots · GitHub Pages copy of the metadata document
+HANDOVER.md              short brief for another agent continuing the project
 ```
 
 Everything Tangem-specific sits in `server/adapter.js`. Exact tool names can be pinned in `tangem-map.json` (gitignored) from the MCP console.
@@ -180,6 +181,10 @@ Everything Tangem-specific sits in `server/adapter.js`. Exact tool names can be 
 ## Disclaimer
 
 Community project, not affiliated with or endorsed by Tangem. Not financial or tax advice. Always verify every request in the Tangem app before you approve it.
+
+## Changelog
+
+**26 Nov 2026.** Visual pass for the workshop: stronger colour-coded header stats (with 7-day CoinGecko sparklines), status and footer pills, brighter contrast, and tab buttons with number badges and a clear active state. Ticker prices refresh every 60 seconds; CoinGecko is backed by Binance’s public 24h ticker. Info “i” buttons and clickable agent report history from the previous pass stay in place. See `HANDOVER.md` if you are picking the project up cold.
 
 ## License
 

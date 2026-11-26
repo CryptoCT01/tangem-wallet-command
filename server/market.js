@@ -1,5 +1,5 @@
-// Public market data: CoinGecko prices (free, no key) + DeFiLlama yields.
-// Everything is cached and degrades gracefully to static fallbacks.
+// Public market data: CoinGecko prices (free, no key), Binance public ticker
+// as a fallback, then static figures. DeFiLlama yields. Cached, degrades gracefully.
 import { FALLBACK_PRICES, SAMPLE_YIELDS } from './sample-data.js';
 
 export const CG_IDS = {
@@ -13,32 +13,107 @@ export const CG_IDS = {
   BCH: 'bitcoin-cash', HBAR: 'hedera-hashgraph', ALGO: 'algorand', PEPE: 'pepe',
   FDUSD: 'first-digital-usd', PYUSD: 'paypal-usd', USDE: 'ethena-usde', EURC: 'euro-coin',
 };
+export const BN_SYMBOLS = {
+  BTC: 'BTCUSDT', ETH: 'ETHUSDT', SOL: 'SOLUSDT', USDC: 'USDCUSDT',
+  POL: 'POLUSDT', MATIC: 'POLUSDT', ARB: 'ARBUSDT', LINK: 'LINKUSDT',
+  TRX: 'TRXUSDT', SHIB: 'SHIBUSDT', TON: 'TONUSDT', BNB: 'BNBUSDT',
+  DOGE: 'DOGEUSDT', XRP: 'XRPUSDT', ADA: 'ADAUSDT', AVAX: 'AVAXUSDT',
+  DOT: 'DOTUSDT', LTC: 'LTCUSDT', OP: 'OPUSDT', DAI: 'DAIUSDT',
+  WBTC: 'WBTCUSDT', UNI: 'UNIUSDT', AAVE: 'AAVEUSDT', XLM: 'XLMUSDT',
+  ATOM: 'ATOMUSDT', NEAR: 'NEARUSDT', APT: 'APTUSDT', SUI: 'SUIUSDT',
+  XMR: 'XMRUSDT', ETC: 'ETCUSDT', BCH: 'BCHUSDT', HBAR: 'HBARUSDT',
+  ALGO: 'ALGOUSDT', PEPE: 'PEPEUSDT', FDUSD: 'FDUSDUSDT',
+};
 export const STABLES = new Set(['USDC', 'USDT', 'DAI', 'FDUSD', 'PYUSD', 'USDE', 'TUSD', 'USDP', 'EURC', 'BUSD', 'USDS', 'GHO', 'FRAX', 'LUSD', 'CRVUSD']);
 
 let priceCache = { at: 0, data: {}, source: 'none' };
 
+async function fetchCoinGecko(want) {
+  const ids = [...new Set(want.map((s) => CG_IDS[s]).filter(Boolean))];
+  if (!ids.length) throw new Error('no CoinGecko ids');
+  const url = `https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${ids.join(',')}&price_change_percentage=24h,7d&sparkline=true&per_page=250`;
+  const r = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
+  if (!r.ok) throw new Error(`CoinGecko HTTP ${r.status}`);
+  const rows = await r.json();
+  const byId = Object.fromEntries(rows.map((x) => [x.id, x]));
+  const data = {};
+  for (const s of want) {
+    const row = byId[CG_IDS[s]];
+    if (row) data[s] = { price: row.current_price, ch24: row.price_change_percentage_24h_in_currency ?? row.price_change_percentage_24h ?? 0, ch7: row.price_change_percentage_7d_in_currency ?? 0, image: row.image, sparkline: row.sparkline_in_7d?.price || undefined };
+  }
+  if (!Object.keys(data).length) throw new Error('CoinGecko empty');
+  return data;
+}
+
+async function fetchBinance(want) {
+  const pairs = [...new Set(want.map((s) => BN_SYMBOLS[s]).filter(Boolean))];
+  if (!pairs.length) throw new Error('no Binance pairs');
+  const q = `symbols=${encodeURIComponent(JSON.stringify(pairs))}`;
+  const urls = [
+    `https://api.binance.com/api/v3/ticker/24hr?${q}`,
+    `https://data-api.binance.vision/api/v3/ticker/24hr?${q}`,
+  ];
+  let lastErr;
+  for (const url of urls) {
+    try {
+      const r = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
+      if (!r.ok) throw new Error(`Binance HTTP ${r.status}`);
+      const rows = await r.json();
+      const list = Array.isArray(rows) ? rows : [rows];
+      const by = Object.fromEntries(list.map((x) => [x.symbol, x]));
+      const data = {};
+      for (const s of want) {
+        const row = by[BN_SYMBOLS[s]];
+        if (!row) continue;
+        data[s] = { price: Number(row.lastPrice), ch24: Number(row.priceChangePercent), ch7: null };
+      }
+      if (!Object.keys(data).length) throw new Error('Binance empty');
+      return data;
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr;
+}
+
+function staleSource(prev) {
+  if (prev === 'coingecko' || prev === 'coingecko-stale') return 'coingecko-stale';
+  if (prev === 'binance' || prev === 'binance-stale') return 'binance-stale';
+  if (prev && prev !== 'none' && prev !== 'fallback') return prev.endsWith('-stale') ? prev : `${prev}-stale`;
+  return 'fallback';
+}
+
 export async function getPrices(symbols) {
   const want = [...new Set(symbols.map((s) => String(s).toUpperCase()))];
-  const fresh = Date.now() - priceCache.at < 60_000 && want.every((s) => priceCache.data[s] || !CG_IDS[s]);
+  const known = (s) => CG_IDS[s] || BN_SYMBOLS[s] || FALLBACK_PRICES[s];
+  const fresh = Date.now() - priceCache.at < 60_000 && want.every((s) => priceCache.data[s] || !known(s));
   if (!fresh) {
-    const ids = [...new Set(want.map((s) => CG_IDS[s]).filter(Boolean))];
+    let incoming = null;
+    let source;
     try {
-      const url = `https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&ids=${ids.join(',')}&price_change_percentage=24h,7d&per_page=250`;
-      const r = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(8000) });
-      if (!r.ok) throw new Error(`CoinGecko HTTP ${r.status}`);
-      const rows = await r.json();
-      const byId = Object.fromEntries(rows.map((x) => [x.id, x]));
-      const data = { ...priceCache.data };
-      for (const s of want) {
-        const row = byId[CG_IDS[s]];
-        if (row) data[s] = { price: row.current_price, ch24: row.price_change_percentage_24h_in_currency ?? row.price_change_percentage_24h ?? 0, ch7: row.price_change_percentage_7d_in_currency ?? 0, image: row.image };
+      incoming = await fetchCoinGecko(want);
+      source = 'coingecko';
+    } catch (cgErr) {
+      console.warn('[prices] CoinGecko unavailable:', cgErr.message);
+      try {
+        incoming = await fetchBinance(want);
+        source = 'binance';
+        console.warn('[prices] using Binance public 24h ticker');
+      } catch (bnErr) {
+        console.warn('[prices] Binance unavailable, using fallback:', bnErr.message);
+        source = staleSource(priceCache.source);
       }
-      priceCache = { at: Date.now(), data, source: 'coingecko' };
-    } catch (e) {
-      console.warn('[prices] CoinGecko unavailable, using fallback:', e.message);
-      const data = { ...priceCache.data };
+    }
+    const data = { ...priceCache.data };
+    if (incoming) {
+      for (const [s, v] of Object.entries(incoming)) {
+        const prev = data[s] || {};
+        data[s] = { ...prev, ...v, ch7: v.ch7 ?? prev.ch7 ?? null, image: v.image || prev.image, sparkline: v.sparkline || prev.sparkline };
+      }
+    }
+    if (!incoming) {
       for (const s of want) if (!data[s] && FALLBACK_PRICES[s]) data[s] = { ...FALLBACK_PRICES[s], fallback: true };
-      priceCache = { at: Date.now() - 45_000, data, source: priceCache.source === 'coingecko' ? 'coingecko-stale' : 'fallback' };
+      priceCache = { at: Date.now() - 45_000, data, source };
+    } else {
+      priceCache = { at: Date.now(), data, source };
     }
   }
   const out = {};

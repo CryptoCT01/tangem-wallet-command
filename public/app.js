@@ -11,6 +11,49 @@ const amt = (v) => v === undefined ? '—' : Number(v).toLocaleString('en-GB', {
 const ago = (iso) => { if (!iso) return '—'; const s = (Date.now() - new Date(iso)) / 1000; if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + 'm ago'; if (s < 86400) return Math.floor(s / 3600) + 'h ago'; return Math.floor(s / 86400) + 'd ago'; };
 const fmtTime = (iso) => iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
 const toast = (m) => { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2600); };
+function prefersReduce() { try { return matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; } }
+const countUpPrev = {};
+function countUp(el, value, fmt, ms = 700) {
+  if (!el) return;
+  const key = el.id || '_';
+  const prev = countUpPrev[key];
+  countUpPrev[key] = value;
+  if (value == null || !isFinite(value)) { el.textContent = '—'; return; }
+  if (prev == null || prev === value || prefersReduce()) { el.textContent = fmt(value); return; }
+  const from = prev, t0 = performance.now();
+  const tick = (t) => {
+    const p = Math.min(1, (t - t0) / ms);
+    const e = 1 - Math.pow(1 - p, 3);
+    el.textContent = fmt(from + (value - from) * e);
+    if (p < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+function sparkSvg(values, w = 72, h = 22, color = 'currentColor') {
+  if (!values || values.length < 3) return '';
+  const min = Math.min(...values), max = Math.max(...values), span = max - min || 1;
+  const step = Math.max(1, Math.floor(values.length / 64));
+  const pts = values.filter((_, i) => i % step === 0 || i === values.length - 1);
+  const d = pts.map((v, i) => `${(i / (pts.length - 1)) * w},${(h - 1.5) - ((v - min) / span) * (h - 3)}`).join(' ');
+  const last = pts[pts.length - 1], first = pts[0];
+  const up = last >= first;
+  const col = color === 'auto' ? (up ? 'var(--green)' : 'var(--red)') : color;
+  return `<svg class="spark-line" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline fill="none" stroke="${col}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" points="${d}"/></svg>`;
+}
+function portfolioSpark(hours) {
+  const assets = (S.assets || []).filter((a) => a.verified !== false && a.amount && S.prices[a.symbol]?.sparkline?.length > 8);
+  if (!assets.length) return null;
+  const len = Math.min(...assets.map((a) => S.prices[a.symbol].sparkline.length));
+  const take = Math.min(hours || len, len);
+  const pts = [];
+  for (let i = len - take; i < len; i++) {
+    let sum = 0;
+    for (const a of assets) sum += a.amount * S.prices[a.symbol].sparkline[i];
+    pts.push(sum);
+  }
+  return pts.length > 3 ? pts : null;
+}
+
 
 const STABLES = new Set(['USDC', 'USDT', 'DAI', 'FDUSD', 'PYUSD', 'USDE', 'TUSD', 'USDP', 'EURC', 'USDS', 'GHO', 'FRAX']);
 const MAJORS = new Set(['BTC', 'ETH', 'SOL', 'USDT', 'USDC', 'BNB', 'XRP', 'TON', 'TRX', 'POL', 'DAI']);
@@ -28,7 +71,7 @@ const DEFAULT_RULES = {
   dust: { on: true, usd: 5 },
 };
 const S = {
-  mode: 'demo', snap: null, prices: {}, priceSource: '—', assets: [], yields: null, mcp: { status: 'disconnected' },
+  mode: 'demo', snap: null, prices: {}, priceSource: '—', pricesAt: null, assets: [], yields: null, mcp: { status: 'disconnected' },
   targets: JSON.parse(localStorage.getItem('twc.targets') || 'null'),
   band: Number(localStorage.getItem('twc.band') || 5),
   rules: { ...DEFAULT_RULES, ...JSON.parse(localStorage.getItem('twc.rules') || '{}') },
@@ -149,8 +192,220 @@ function ring(v, color, size = 92, label = '') {
   return `<div style="position:relative;width:${size}px;height:${size}px;flex-shrink:0"><svg width="${size}" height="${size}" style="transform:rotate(-90deg)"><circle r="${r}" cx="${size / 2}" cy="${size / 2}" fill="none" stroke="rgba(255,255,255,.07)" stroke-width="8"/><circle r="${r}" cx="${size / 2}" cy="${size / 2}" fill="none" stroke="${color}" stroke-width="8" stroke-linecap="round" stroke-dasharray="${(v / 100) * c} ${c}" style="filter:drop-shadow(0 0 6px ${color})"/></svg><div style="position:absolute;inset:0;display:grid;place-items:center;text-align:center"><div><div style="font-family:var(--mono);font-weight:800;font-size:${size / 4.2}px">${Math.round(v)}</div><div class="m-l">${label}</div></div></div></div>`;
 }
 const tokIc = (a, i = 0) => `<div class="tok-ic" style="background:${a.image ? 'transparent' : COLORS[i % COLORS.length]}">${a.image ? `<img src="${esc(a.image)}" alt="">` : esc(a.symbol.slice(0, 3))}</div>`;
-const panel = (o) => `<div class="panel ${o.cls || ''} ${o.span || ''}"><div class="ph"><div class="ph-l">${o.dot ? `<span class="dot ${o.dot}"></span>` : ''}<div><div class="ph-t">${o.title}</div>${o.sub ? `<div class="ph-s">${o.sub}</div>` : ''}</div></div><div class="ph-r">${o.right || ''}</div></div><div class="pb">${o.body}</div>${o.wm ? `<div class="watermark">${o.wm}</div>` : ''}</div>`;
+const panel = (o) => `<div class="panel ${o.cls || ''} ${o.span || ''}"><div class="ph"><div class="ph-l">${o.dot ? `<span class="dot ${o.dot}"></span>` : ''}<div><div class="ph-t">${o.title}${o.info ? infoBtn(o.info) : ''}</div>${o.sub ? `<div class="ph-s">${o.sub}</div>` : ''}</div></div><div class="ph-r">${o.right || ''}</div></div><div class="pb">${o.body}</div>${o.wm ? `<div class="watermark">${o.wm}</div>` : ''}</div>`;
 const sampleChip = () => (S.snap?.sample ? '<span class="chip example">Sample data</span>' : S.mode === 'import' ? '<span class="chip purple">Imported</span>' : '<span class="chip green">Live · Tangem MCP</span>');
+const PRICE_LABEL = { coingecko: 'CoinGecko', binance: 'Binance', 'coingecko-stale': 'CoinGecko (cached)', 'binance-stale': 'Binance (cached)', fallback: 'Offline fallback', unavailable: 'Unavailable', none: '—', '—': '—' };
+const infoBtn = (id) => `<button type="button" class="info-btn" data-info="${esc(id)}" aria-label="About ${esc((INFO[id] && INFO[id].title) || id)}" aria-haspopup="dialog" aria-controls="infoPop">i</button>`;
+const tabIntro = (id, title, blurb) => `<div class="tab-intro"><div><h2>${esc(title)}${infoBtn(id)}</h2><p>${esc(blurb)}</p></div></div>`;
+function priceAgeText() {
+  const src = PRICE_LABEL[S.priceSource] || S.priceSource || '—';
+  if (!S.pricesAt) return `Prices · ${src}`;
+  const s = Math.max(0, Math.round((Date.now() - S.pricesAt) / 1000));
+  const age = s < 5 ? 'just now' : s < 60 ? `updated ${s}s ago` : s < 3600 ? `updated ${Math.floor(s / 60)}m ago` : `updated ${Math.floor(s / 3600)}h ago`;
+  return `Prices · ${src} · ${age}`;
+}
+function paintPriceAge() { const el = $('#priceAge'); if (el) el.textContent = priceAgeText(); }
+
+const INFO = {
+  ticker: { kicker: 'Prices', title: 'The price ticker', body: [
+    'This strip shows the latest USD price and 24-hour change for each token in the wallet you are viewing. It scrolls for readability; the numbers themselves refresh automatically every 60 seconds.',
+    'Prices come from the dashboard server at /api/prices. That endpoint calls CoinGecko’s free public market API (no key). If CoinGecko is rate-limited or down, it tries Binance’s public 24-hour ticker. Only if both fail does it use a built-in offline table, clearly labelled “Offline fallback”.',
+    'The figure in the header and the Holdings table use the same prices. In Demo mode the balances are sample data; the prices on top of them are still live market prices when the network is available.',
+  ]},
+  health: { kicker: '01 · Wallet health', title: 'What this tab shows', body: [
+    'A snapshot of the wallet: total value, 24-hour and 7-day change, a 0–100 health score, allocation by token and network, every holding, and flags for dust, unknown or scam-looking tokens.',
+    'In Live mode, balances come from the Tangem MCP (the balances tool, once connected). In Demo mode you are looking at a fictional sample wallet, clearly labelled. Prices and 24h/7d changes come from CoinGecko (or Binance if CoinGecko is unavailable).',
+    'The health score starts at 100 and subtracts points for issues the Guardian and token classifier find. It is a local checklist, not a credit rating. Swaps suggested elsewhere in the app are drafts only — nothing moves until you approve it on your Tangem card.',
+  ]},
+  'wallet-value': { kicker: 'Wallet health', title: 'Wallet value & health score', body: [
+    'Total value is amount × live USD price for each verified token, then summed. 24-hour and 7-day changes are weighted from each token’s market move. Scam-looking and unverified impersonation tokens are valued at $0 so they cannot inflate the total.',
+    'The score starts at 100. Deductions: −20 if any scam-looking token is present; −5 per unknown token (max −10); −3 for dust balances; −12 if one asset is above your concentration threshold (default 60%); −5 if less than 5% is in major stablecoins; and up to −15 for open high-severity Guardian alerts.',
+    'Data: Tangem MCP balances in Live mode, or the bundled sample wallet in Demo. Prices: CoinGecko / Binance via this app’s server.',
+  ]},
+  'allocation-token': { kicker: 'Wallet health', title: 'Allocation by token', body: [
+    'Each slice is that token’s share of the current wallet value, using the same live prices as the ticker. “Other” groups the long tail after the seven largest holdings. Scam-looking tokens are excluded from the value, so they do not appear as a slice.',
+  ]},
+  'allocation-network': { kicker: 'Wallet health', title: 'Allocation by network', body: [
+    'The same wallet value, grouped by chain (Bitcoin, Ethereum, Solana, and so on). The addresses note counts distinct addresses returned by the wallet snapshot — in Live mode that comes from the Tangem MCP addresses tool, when it is mapped.',
+  ]},
+  holdings: { kicker: 'Wallet health', title: 'Holdings', body: [
+    'Every token in the snapshot: amount, live price, value, 24-hour and 7-day change, weight, and a status chip (ok, dust, unknown or scam).',
+    'The “prices:” subtitle tells you which source last succeeded — CoinGecko, Binance, a cached copy, or the offline fallback. Amounts come from the Tangem MCP in Live mode, or from the sample wallet in Demo.',
+  ]},
+  'token-flags': { kicker: 'Wallet health', title: 'Token flags', body: [
+    'A local classifier, not a third-party security API. “Scam” means the name looks like a claim/reward lure or contains a website. “Unknown” means there is no market price and the token is not marked verified. “Dust” means the position is under your dust threshold (default $5).',
+    'These flags also feed the health score and Guardian airdrop rule. They cannot move funds. Hide or ignore a token in the Tangem app if you do not trust it — never visit a link in its name.',
+  ]},
+  'tangem-pay': { kicker: 'Wallet health', title: 'Tangem Pay', body: [
+    'A read-only view of the Tangem Pay card balance and recent merchants, when the MCP exposes a Pay tool. The dashboard never sees the card number, CVV or PIN, and it cannot make card payments.',
+  ]},
+  activity: { kicker: '02 · Activity & tax', title: 'What this tab shows', body: [
+    'Your send, receive and swap history with fiat values, filters, a per-asset tax summary, and a CSV export (Koinly / CoinTracker friendly).',
+    'In Live mode the list comes from the Tangem MCP activity tool. In Demo mode it is fictional sample activity, labelled as such. If a transaction has no historical fiat value, the app estimates one at today’s price and marks it with ≈ — check those before filing.',
+    'Swaps usually count as disposals for capital-gains purposes. This is a helper, not tax advice.',
+  ]},
+  'tx-history': { kicker: 'Activity & tax', title: 'Transaction history', body: [
+    'Filter by type, period, network, asset or a search term. Times are shown in your local timezone. Fiat values prefer the figure returned by the MCP; otherwise they use the current CoinGecko/Binance price and are marked as estimates.',
+    'Export CSV includes date, type, asset, amounts, fiat value, network, counterparty and hash. Demo exports are prefixed SAMPLE so they cannot be mixed up with a real wallet.',
+  ]},
+  'tax-summary': { kicker: 'Activity & tax', title: 'Tax summary', body: [
+    'Inflows, outflows and swapped-out value per asset, for the filters currently applied — not a formal tax report. Swaps are usually treated as disposals in many jurisdictions. Always verify figures with your accountant. Not tax advice.',
+  ]},
+  rebalance: { kicker: '03 · Rebalance', title: 'What this tab shows', body: [
+    'You set target weights (or pick a preset) and a drift band. The planner compares live allocation to those targets and, if any asset is outside the band, drafts swaps to bring the mix back.',
+    'Every swap is a draft. In Demo you can only preview the request. In Live mode, sending it creates a swap request in the Tangem app — you still check the provider, fee and amount, then tap your card. This dashboard never signs or broadcasts a transaction.',
+  ]},
+  targets: { kicker: 'Rebalance', title: 'Target weights', body: [
+    'These sliders are stored only in this browser. Scam-looking and unknown tokens are excluded from the plan so they cannot be used as a swap source or target. Targets must add up to 100% before drafts are produced.',
+  ]},
+  drift: { kicker: 'Rebalance', title: 'Drift', body: [
+    'The bar is the current share of the wallet; the white tick is your target. Colour appears when an asset is outside the band you set. Allocation uses the same live prices as the ticker.',
+  ]},
+  'proposed-swaps': { kicker: 'Rebalance', title: 'Proposed swaps', body: [
+    'Drafts only. The planner sells overweight assets into underweight ones, ignoring noise under 0.5% and skips under $25. Cross-chain routes are labelled so you can see when a swap would leave the current network.',
+    'Nothing is executed here. Approval always happens on your Tangem card, in the Tangem app.',
+  ]},
+  guardian: { kicker: '04 · Guardian', title: 'What this tab shows', body: [
+    'A read-only rules engine that watches the current balances and recent activity. It explains each finding in plain English and suggests a next step. It cannot move funds, revoke connections, or sign anything.',
+    'Rules run locally in this app against the wallet snapshot (Tangem MCP in Live mode, or the sample wallet in Demo) and against live prices from CoinGecko / Binance.',
+  ]},
+  'guardian-status': { kicker: 'Guardian', title: 'Guardian status', body: [
+    'A roll-up of the alerts below: Attention if any rule fired at high severity, Review for medium, All clear otherwise. Counts update as you toggle rules or as new activity arrives.',
+  ]},
+  rules: { kicker: 'Guardian', title: 'Rules', body: [
+    'Large outflows, unsolicited token airdrops, scam-looking names, first-time recipients, unusual activity spikes, concentration and dust. Thresholds are saved in this browser. Turning a rule off hides its alerts and changes the health score, because high-severity alerts are one of the deductions.',
+  ]},
+  alerts: { kicker: 'Guardian', title: 'Alerts', body: [
+    'Each card is one finding: what happened, why it matters, and what you can do next (for example hide a token in the Tangem app, or revoke a connected dApp). Guardian never acts for you.',
+  ]},
+  yield: { kicker: '05 · Yield finder', title: 'What this tab shows', body: [
+    'Idle stablecoins and stakeable assets in the wallet, the best listed option for each, and an estimated yearly figure at that APY.',
+    'In Demo mode the rates are labelled Example — they are not live. In Live mode, pools come from DeFiLlama’s public yield API for tokens actually in your wallet. Estimates are illustrative, not a forecast, and not financial advice.',
+    'Native staking often happens inside the Tangem app. A DeFi deposit would be a swap or transfer you approve on your card. This dashboard cannot move funds on its own.',
+  ]},
+  'idle-capital': { kicker: 'Yield finder', title: 'Idle capital', body: ['The sum of verified stablecoin and stakeable positions over $50 that have a listed option. It is not a recommendation to deposit.'] },
+  'potential-yearly': { kicker: 'Yield finder', title: 'Potential yearly', body: ['Idle value × the best listed APY for that asset. Rates change constantly. Treat this as an illustration, not a return you are owed.'] },
+  'how-yield': { kicker: 'Yield finder', title: 'How yield works here', body: ['Native staking (SOL, POL, TRX, TON and similar) is typically done inside the Tangem app. DeFi options would need a swap or deposit that you approve on your card. The MCP can only request swaps and transfers — it cannot sign them.'] },
+  'idle-assets': { kicker: 'Yield finder', title: 'Your idle assets', body: ['One row per holding that looks idle, with the highest-APY option currently listed for that token. Example rates are used in Demo; Live mode uses DeFiLlama.'] },
+  'yield-options': { kicker: 'Yield finder', title: 'Options for your tokens', body: ['A wider list of pools matching tokens you already hold. Live mode filters DeFiLlama pools with large TVL and a modest APY cap so obvious outliers are dropped. Always do your own research.'] },
+  agent: { kicker: '06 · AI agent', title: 'What this tab shows', body: [
+    'An analyst that reads the same dashboard snapshot you see — balances, allocation, flags, recent activity (with shortened addresses), drift, Guardian alerts and yield ideas — and returns a structured report: health, risks, rebalance drafts and yield thoughts.',
+    'If a DeepSeek or OpenRouter key is set in the server’s .env, the model is called for real. If not, a clearly labelled SAMPLE report is built locally from the same data. Auto-report runs on the local server only while this page is open.',
+    'Drafts are still drafts. The agent cannot sign, send or approve anything. You review a draft and, in Live mode, send a request to the Tangem app, then tap your card.',
+  ]},
+  'deepseek-agent': { kicker: 'AI agent', title: 'DeepSeek agent', body: [
+    'Scan now sends the current snapshot to the model (or to the local sample generator if no key is configured). The prompt asks for JSON: a health breakdown with every deduction, risks, up to a few rebalance drafts, and yield ideas.',
+    'The server strips anything that looks like a secret before the request leaves your machine. No private keys or seed phrases exist in this app. Drafts from scam or unknown tokens, under $25, or over 50% of the wallet are dropped after the model replies.',
+  ]},
+  'auto-report': { kicker: 'AI agent', title: 'Auto-report', body: [
+    'When this is on, the local server runs a scan on the interval you pick (15 minutes, 1 hour, 4 hours, or daily). It uses the latest snapshot this page sent — if you close the dashboard for a few minutes, the scheduled run is skipped so it does not analyse stale data.',
+    'Optional browser notifications fire for medium or high urgency. This is still a local process; it is not a cloud always-on monitor.',
+  ]},
+  'report-history': { kicker: 'AI agent', title: 'Report history', body: [
+    'Every scan is stored on this machine (the last 50). Click a row to open the full breakdown on the right: every health deduction, alerts, rebalance drafts, yield ideas, and the written summary. Reports are not uploaded anywhere.',
+  ]},
+  'agent-report': { kicker: 'AI agent', title: 'Agent report', body: [
+    'The selected report. The headline is the model’s summary (rendered as formatted text). The gauge is the health score the model returned, with every deduction listed underneath. Rebalance rows are drafts you can preview or send to the Tangem app — you still approve on the card.',
+    'A “Sample report” chip means the local generator wrote it (no API key). A “Demo wallet” chip means the input was the fictional sample wallet, even if a real model ran.',
+  ]},
+  'health-breakdown': { kicker: 'AI agent', title: 'Health breakdown', body: ['The model’s score and the list of factors it applied, on top of the same snapshot the dashboard uses. Compare it with the Wallet health tab if you want a second view — the tab score is the deterministic local checklist; this one is the analyst’s write-up.'] },
+  'risk-warnings': { kicker: 'AI agent', title: 'Risk warnings', body: ['Plain-English alerts the model chose to raise, often echoing Guardian findings such as a scam-looking token or a large outflow to a new address. Read them, then act in the Tangem app if needed. The agent will not revoke connections for you.'] },
+  'rebalance-opps': { kicker: 'AI agent', title: 'Rebalance opportunities', body: ['Draft swaps only. Review the size and route, then preview or send a request to the Tangem app. You approve on your card. The agent cannot execute a swap.'] },
+  'yield-ideas': { kicker: 'AI agent', title: 'Yield ideas', body: ['Suggestions based on the yield options already listed in the Yield tab — example rates in Demo, DeFiLlama in Live. Not financial advice.'] },
+  console: { kicker: 'MCP console', title: 'What this tab shows', body: [
+    'A technician view of the Tangem MCP connection: status, every tool and its schema, a runner for read-only tools, and the role map (which tool feeds which tab). Use Import JSON if live sign-in is not available yet.',
+    'Request-type tools (swap, transfer) are blocked here unless you go through the confirmed request flow, which still ends with approval on your card.',
+  ]},
+  'mcp-status': { kicker: 'MCP console', title: 'Tangem MCP connection', body: ['Connect uses OAuth (CIMD + PKCE) and opens a QR page you scan in the Tangem app. The dashboard only ever receives a short-lived access token, stored in your home directory, not in this project. Disconnect revokes the session from this app; you can also revoke it in Tangem → Settings → Connections.'] },
+  'role-mapping': { kicker: 'MCP console', title: 'Role mapping', body: ['Each dashboard tab needs a Tangem tool (balances, activity, and so on). Mapping is auto-detected from tool names when possible, and can be pinned. Until a live session lists the real tools, these stay empty.'] },
+  tools: { kicker: 'MCP console', title: 'Tools', body: ['The list returned by the connected MCP server. Click a tool to inspect its schema. Schemas are also written under logs/ on the machine running the server.'] },
+  'run-tool': { kicker: 'MCP console', title: 'Run a tool', body: ['Read-only tools can be called from here. Anything that would create a swap or transfer request needs the explicit, confirmed request flow so you still approve it on your card.'] },
+};
+
+function md(src) {
+  if (src == null || src === '') return '';
+  let s = esc(String(src)).replace(/\r\n/g, '\n');
+  s = s.replace(/```[a-zA-Z0-9]*\n?([\s\S]*?)```/g, (_, c) => `<pre class="md-pre"><code>${c}</code></pre>`);
+  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+  s = s.replace(/^### (.+)$/gm, '<h4>$1</h4>');
+  s = s.replace(/^## (.+)$/gm, '<h3>$1</h3>');
+  s = s.replace(/^# (.+)$/gm, '<h3>$1</h3>');
+  s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+  s = s.replace(/(^|[^*])\*(?!\s)([^*\n]+?)\*(?!\*)/g, '$1<em>$2</em>');
+  s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  const listify = (block, ordered) => {
+    const items = block.split('\n').map((l) => l.replace(ordered ? /^\d+\.\s+/ : /^[-*]\s+/, ''));
+    const tag = ordered ? 'ol' : 'ul';
+    return `<${tag}>${items.map((i) => `<li>${i}</li>`).join('')}</${tag}>`;
+  };
+  s = s.replace(/(?:^|\n)((?:- |\* ).+(?:\n(?:- |\* ).+)*)/g, (m, block) => '\n' + listify(block.trim(), false));
+  s = s.replace(/(?:^|\n)((?:\d+\. ).+(?:\n(?:\d+\. ).+)*)/g, (m, block) => '\n' + listify(block.trim(), true));
+  return s.split(/\n{2,}/).map((p) => {
+    const t = p.trim();
+    if (!t) return '';
+    if (/^<(h3|h4|ul|ol|pre)/.test(t)) return t;
+    return `<p>${t.replace(/\n/g, '<br>')}</p>`;
+  }).join('');
+}
+
+function infoBody(entry) {
+  const parts = (entry.body || []).map((para) => `<p>${esc(para)}</p>`).join('');
+  return `<div class="info-kicker" id="infoPopKicker">${esc(entry.kicker || 'About')}</div><div class="info-pop-h"><h3 id="infoPopTitle">${esc(entry.title)}</h3><button type="button" class="x" data-info-close aria-label="Close">×</button></div><div class="info-body">${parts}</div>`;
+}
+function closeInfo() {
+  const pop = $('#infoPop'); if (!pop || pop.hidden) return;
+  pop.hidden = true; pop.innerHTML = '';
+  $$('.info-btn[aria-expanded="true"]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+}
+function openInfo(btn) {
+  const id = btn.dataset.info, entry = INFO[id];
+  const pop = $('#infoPop'); if (!pop || !entry) return;
+  if (!pop.hidden && pop.dataset.info === id) { closeInfo(); return; }
+  closeInfo();
+  pop.dataset.info = id;
+  pop.innerHTML = infoBody(entry);
+  pop.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
+  const r = btn.getBoundingClientRect();
+  const w = pop.offsetWidth || 400, h = pop.offsetHeight || 240, pad = 12;
+  let left = r.left; if (left + w > window.innerWidth - pad) left = Math.max(pad, window.innerWidth - w - pad);
+  let top = r.bottom + 8; if (top + h > window.innerHeight - pad) top = Math.max(pad, r.top - h - 8);
+  pop.style.left = `${Math.max(pad, left)}px`;
+  pop.style.top = `${top}px`;
+  const x = $('[data-info-close]', pop); if (x) x.focus();
+}
+document.addEventListener('click', (e) => {
+  const btn = e.target.closest?.('.info-btn');
+  if (btn) { e.preventDefault(); e.stopPropagation(); openInfo(btn); return; }
+  if (e.target.closest?.('[data-info-close]')) { closeInfo(); return; }
+  if (!$('#infoPop')?.hidden && !e.target.closest?.('#infoPop')) closeInfo();
+});
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#infoPop')?.hidden) { closeInfo(); e.stopPropagation(); } });
+
+async function refreshPrices() {
+  if (!S.snap?.assets?.length) return;
+  const syms = [...new Set(S.snap.assets.map((a) => a.symbol))];
+  const pr = await api(`/api/prices?symbols=${syms.join(',')}`).catch(() => null);
+  if (!pr) return;
+  S.prices = pr.prices || {};
+  S.priceSource = pr.source;
+  S.pricesAt = pr.at ? Date.parse(pr.at) : Date.now();
+  enrich();
+  const main = $('#main');
+  const y = main ? main.scrollTop : 0;
+  const ae = document.activeElement;
+  const typing = ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName);
+  const modalOn = $('#modalBg')?.classList.contains('show');
+  if (typing || modalOn) { renderShell(); paintPriceAge(); return; }
+  const openId = !$('#infoPop')?.hidden ? $('#infoPop')?.dataset.info : null;
+  renderAll();
+  if (main) main.scrollTop = y;
+  paintPriceAge();
+  if (openId) { const b = $(`.info-btn[data-info="${openId}"]`); if (b) openInfo(b); }
+}
+
+
 
 // ── TAB 1: HEALTH ────────────────────────────────────────────────────────────
 function renderHealth() {
@@ -160,8 +415,9 @@ function renderHealth() {
   const sym = S.bySymbol.slice(0, 7); const other = S.bySymbol.slice(7).reduce((s, g) => s + g.value, 0); if (other) sym.push({ key: 'Other', value: other });
   const hc = h.score >= 80 ? 'var(--green)' : h.score >= 60 ? 'var(--amber)' : 'var(--red)';
   el.innerHTML = `
+  ${tabIntro('health', 'Wallet health', 'Balances, allocation and a 0–100 score. Demo uses a sample wallet; prices still come from the market feed.')}
   <div class="grid g-health">
-    ${panel({ cls: 'core', dot: 'g', title: 'Wallet value', sub: `${esc(S.snap.wallet?.name)} · ${S.assets.length} tokens · ${S.byChain.length} networks`, right: sampleChip(), body: `
+    ${panel({ cls: 'core', dot: 'g', title: 'Wallet value', info: 'wallet-value', sub: `${esc(S.snap.wallet?.name)} · ${S.assets.length} tokens · ${S.byChain.length} networks`, right: sampleChip(), body: `
       <div class="hero-v">${usd(S.total, 2)}</div>
       <div class="hero-row">
         <span class="pill"><small>24h</small><span class="${cls(S.ch24)}">${pct(S.ch24)} · ${S.ch24usd >= 0 ? '+' : ''}${usd(S.ch24usd, 0)}</span></span>
@@ -174,16 +430,16 @@ function renderHealth() {
         <div class="mini"><div class="m-l">Largest</div><div class="m-v gold">${esc(S.bySymbol[0]?.key)} ${(S.bySymbol[0]?.value / S.total * 100).toFixed(0)}%</div></div>
         <div class="mini"><div class="m-l">Flags</div><div class="m-v ${flags.length ? 'down' : 'up'}">${flags.length}</div></div>
       </div>` })}
-    ${panel({ cls: 'gold', dot: 'g', title: 'Allocation · token', sub: 'share of wallet value', body: `<div class="ring-wrap">${donut(sym, 168)}<div class="ring-legend">${sym.map((g, i) => `<div class="lg"><i style="background:${COLORS[i % COLORS.length]}"></i><span class="n">${esc(g.key)}</span><span>${usd(g.value, 0)}</span><span class="p">${(g.value / S.total * 100).toFixed(1)}%</span></div>`).join('')}</div></div>` })}
-    ${panel({ cls: 'cyan', dot: 'c', title: 'Allocation · network', sub: 'where your value lives', body: S.byChain.map((g) => `<div class="bar-row"><span>${esc(g.key)}</span><div class="bar"><span style="width:${(g.value / S.byChain[0].value * 100).toFixed(1)}%"></span></div><span style="text-align:right">${(g.value / S.total * 100).toFixed(1)}%</span></div>`).join('') + `<div class="note" style="margin-top:10px">${S.snap.addresses?.length || 0} addresses across ${S.byChain.length} networks with value.</div>` })}
+    ${panel({ cls: 'gold', dot: 'g', title: 'Allocation · token', info: 'allocation-token', sub: 'share of wallet value', body: `<div class="ring-wrap">${donut(sym, 168)}<div class="ring-legend">${sym.map((g, i) => `<div class="lg"><i style="background:${COLORS[i % COLORS.length]}"></i><span class="n">${esc(g.key)}</span><span>${usd(g.value, 0)}</span><span class="p">${(g.value / S.total * 100).toFixed(1)}%</span></div>`).join('')}</div></div>` })}
+    ${panel({ cls: 'cyan', dot: 'c', title: 'Allocation · network', info: 'allocation-network', sub: 'where your value lives', body: S.byChain.map((g) => `<div class="bar-row"><span>${esc(g.key)}</span><div class="bar"><span style="width:${(g.value / S.byChain[0].value * 100).toFixed(1)}%"></span></div><span style="text-align:right">${(g.value / S.total * 100).toFixed(1)}%</span></div>`).join('') + `<div class="note" style="margin-top:10px">${S.snap.addresses?.length || 0} addresses across ${S.byChain.length} networks with value.</div>` })}
   </div>
   <div class="grid g-21">
-    ${panel({ title: 'Holdings', sub: `prices: ${esc(S.priceSource)}`, right: `<span class="chip">${S.assets.length} assets</span>`, body: `<div class="tbl-wrap"><table><thead><tr><th>Token</th><th>Network</th><th class="r">Amount</th><th class="r">Price</th><th class="r">Value</th><th class="r">24h</th><th class="r">7d</th><th class="r">Weight</th><th>Status</th></tr></thead><tbody>
+    ${panel({ title: 'Holdings', info: 'holdings', sub: `prices: ${esc(S.priceSource)}`, right: `<span class="chip">${S.assets.length} assets</span>`, body: `<div class="tbl-wrap"><table><thead><tr><th>Token</th><th>Network</th><th class="r">Amount</th><th class="r">Price</th><th class="r">Value</th><th class="r">24h</th><th class="r">7d</th><th class="r">Weight</th><th>Status</th></tr></thead><tbody>
       ${S.assets.map((a, i) => { const f = a.flags[0]; return `<tr class="${f?.k === 'scam' ? 'flag-scam' : ''}"><td><div class="tok">${tokIc(a, i)}<div><b>${esc(a.symbol)}</b><small>${esc(a.name)}</small></div></div></td><td>${esc(a.chain)}</td><td class="r">${amt(a.amount)}</td><td class="r">${a.priceUsd ? usd(a.priceUsd) : '—'}</td><td class="r" style="color:var(--fg)">${usd(a.valueUsd)}</td><td class="r ${cls(a.ch24)}">${pct(a.ch24)}</td><td class="r ${cls(a.ch7)}">${pct(a.ch7)}</td><td class="r">${a.weight.toFixed(1)}%</td><td>${f ? `<span class="chip ${f.k === 'scam' ? 'red' : f.k === 'unknown' ? 'amber' : 'purple'}">${f.k}</span>` : '<span class="chip green">ok</span>'}</td></tr>`; }).join('')}
       </tbody></table></div>` })}
     <div class="grid">
-    ${panel({ cls: flags.some((a) => a.flags[0].k === 'scam') ? 'red' : 'green', dot: flags.length ? 'bad' : 'ok', title: 'Token flags', sub: 'dust · unknown · scam-looking', right: `<span class="chip">${flags.length}</span>`, body: flags.length ? flags.map((a) => { const f = a.flags[0]; return `<div class="flag ${f.k}"><div class="ic">${f.k === 'scam' ? '!' : f.k === 'unknown' ? '?' : '·'}</div><div><h4>${esc(a.symbol)} <span class="muted" style="font-weight:500">· ${esc(a.chain)}</span> <span class="chip ${f.k === 'scam' ? 'red' : f.k === 'unknown' ? 'amber' : 'purple'}">${f.k}</span></h4><p>${esc(a.name !== a.symbol ? `"${a.name}" — ` : '')}${esc(f.why)}</p></div></div>`; }).join('') : '<div class="flag ok"><div class="ic">✓</div><div><h4>All clean</h4><p>No dust, unknown or scam-looking tokens.</p></div></div>' })}
-    ${S.snap.pay ? panel({ cls: 'purple', dot: '', title: 'Tangem Pay', sub: 'card balance (read-only)', body: `<div class="big-num purple">${usd(S.snap.pay.balanceUsd)}</div>${(S.snap.pay.transactions || []).slice(0, 3).map((t) => `<div class="kv"><label>${fmtTime(t.time)}</label><span>${esc(t.merchant || t.asset || '')} <b class="${cls(t.amountUsd)}">${usd(t.amountUsd)}</b></span></div>`).join('')}<div class="note">The MCP can read your Tangem Pay balance; it can never see card number, CVV or PIN.</div>` }) : ''}
+    ${panel({ cls: flags.some((a) => a.flags[0].k === 'scam') ? 'red' : 'green', dot: flags.length ? 'bad' : 'ok', title: 'Token flags', info: 'token-flags', sub: 'dust · unknown · scam-looking', right: `<span class="chip">${flags.length}</span>`, body: flags.length ? flags.map((a) => { const f = a.flags[0]; return `<div class="flag ${f.k}"><div class="ic">${f.k === 'scam' ? '!' : f.k === 'unknown' ? '?' : '·'}</div><div><h4>${esc(a.symbol)} <span class="muted" style="font-weight:500">· ${esc(a.chain)}</span> <span class="chip ${f.k === 'scam' ? 'red' : f.k === 'unknown' ? 'amber' : 'purple'}">${f.k}</span></h4><p>${esc(a.name !== a.symbol ? `"${a.name}" — ` : '')}${esc(f.why)}</p></div></div>`; }).join('') : '<div class="flag ok"><div class="ic">✓</div><div><h4>All clean</h4><p>No dust, unknown or scam-looking tokens.</p></div></div>' })}
+    ${S.snap.pay ? panel({ cls: 'purple', dot: '', title: 'Tangem Pay', info: 'tangem-pay', sub: 'card balance (read-only)', body: `<div class="big-num purple">${usd(S.snap.pay.balanceUsd)}</div>${(S.snap.pay.transactions || []).slice(0, 3).map((t) => `<div class="kv"><label>${fmtTime(t.time)}</label><span>${esc(t.merchant || t.asset || '')} <b class="${cls(t.amountUsd)}">${usd(t.amountUsd)}</b></span></div>`).join('')}<div class="note">The MCP can read your Tangem Pay balance; it can never see card number, CVV or PIN.</div>` }) : ''}
     </div>
   </div>`;
 }
@@ -203,11 +459,12 @@ function renderActivity() {
   const byAsset = {}; for (const t of rows) { const v = txValue(t).v || 0; const k = t.asset; byAsset[k] = byAsset[k] || { in: 0, out: 0, swapOut: 0, n: 0 }; byAsset[k].n++; if (t.type === 'receive') byAsset[k].in += v; else if (t.type === 'send') byAsset[k].out += v; else if (t.type === 'swap') byAsset[k].swapOut += v; }
   const anyEst = rows.some((t) => txValue(t).est);
   el.innerHTML = `
+  ${tabIntro('activity', 'Activity & tax', 'Sends, receives and swaps with fiat values. Export a CSV when you are ready — this is not tax advice.')}
   <div class="grid g-3" style="grid-template-columns:repeat(4,1fr)">
     ${[['Received', sum('receive'), 'up'], ['Sent', sum('send'), 'down'], ['Swapped', sum('swap'), 'cyan'], ['Transactions', rows.length, 'gold']].map(([l, v, c]) => `<div class="panel"><div class="pb" style="padding-top:12px"><div class="m-l">${l}</div><div class="big-num ${c}">${l === 'Transactions' ? v : usd(v, 0)}</div><div class="note">${l === 'Transactions' ? `${rows.filter((t) => t.type === 'swap').length} swaps · ${chains.length} networks` : 'fiat value at time of tx'}</div></div></div>`).join('')}
   </div>
   <div class="grid g-21">
-  ${panel({ cls: 'gold', dot: 'g', title: 'Transaction history', sub: 'sends · receives · swaps with fiat values', right: `${sampleChip()}<button class="btn sm gold" id="csvBtn">⇩ Export CSV</button>`, body: `
+  ${panel({ cls: 'gold', dot: 'g', title: 'Transaction history', info: 'tx-history', sub: 'sends · receives · swaps with fiat values', right: `${sampleChip()}<button class="btn sm gold" id="csvBtn">⇩ Export CSV</button>`, body: `
     <div class="tools">
       ${['all', 'receive', 'send', 'swap'].map((t) => `<button class="fchip ${f.type === t ? 'on' : ''}" data-ftype="${t}">${t}</button>`).join('')}
       <span style="width:8px"></span>
@@ -220,7 +477,7 @@ function renderActivity() {
     ${rows.length ? rows.map((t) => { const tv = txValue(t); const tc = { receive: 'green', send: 'red', swap: 'cyan' }[t.type] || ''; return `<tr><td>${fmtTime(t.time)}<br><small class="muted">${ago(t.time)}</small></td><td><span class="chip ${tc}">${t.type === 'receive' ? '↓ ' : t.type === 'send' ? '↑ ' : t.type === 'swap' ? '⇄ ' : ''}${t.type}</span></td><td><b style="color:var(--fg)">${esc(t.asset)}</b>${t.toAsset ? ` → <b style="color:var(--fg)">${esc(t.toAsset)}</b>` : ''}</td><td class="r">${t.type === 'send' ? '−' : t.type === 'receive' ? '+' : ''}${amt(t.amount)}${t.toAmount ? `<br><small class="muted">→ ${amt(t.toAmount)}</small>` : ''}</td><td class="r" style="color:var(--fg)">${tv.v === undefined ? '—' : (tv.est ? '≈ ' : '') + usd(tv.v)}</td><td>${esc(t.chain)}</td><td>${esc(t.type === 'swap' ? (t.provider ? 'via ' + t.provider : 'swap') : (t.counterparty || '—'))}${t.note ? `<br><small class="amber">${esc(t.note)}</small>` : ''}</td><td><span class="chip">${esc(t.status)}</span></td></tr>`; }).join('') : `<tr><td colspan="8"><div class="empty">No transactions match these filters</div></td></tr>`}
     </tbody></table></div>
     ${anyEst ? '<div class="note" style="margin-top:8px">≈ = MCP did not return a historical fiat value; estimated at today\'s price. Check before filing.</div>' : ''}` })}
-  ${panel({ cls: 'purple', dot: '', title: 'Tax summary', sub: 'by asset · filtered period', body: `<div class="tbl-wrap"><table><thead><tr><th>Asset</th><th class="r">In</th><th class="r">Out</th><th class="r">Swapped out</th><th class="r">Txs</th></tr></thead><tbody>${Object.entries(byAsset).sort((a, b) => (b[1].in + b[1].out + b[1].swapOut) - (a[1].in + a[1].out + a[1].swapOut)).map(([k, v]) => `<tr><td><b style="color:var(--fg)">${esc(k)}</b></td><td class="r up">${usd(v.in, 0)}</td><td class="r down">${usd(v.out, 0)}</td><td class="r cyan">${usd(v.swapOut, 0)}</td><td class="r">${v.n}</td></tr>`).join('')}</tbody></table></div>
+  ${panel({ cls: 'purple', dot: '', title: 'Tax summary', info: 'tax-summary', sub: 'by asset · filtered period', body: `<div class="tbl-wrap"><table><thead><tr><th>Asset</th><th class="r">In</th><th class="r">Out</th><th class="r">Swapped out</th><th class="r">Txs</th></tr></thead><tbody>${Object.entries(byAsset).sort((a, b) => (b[1].in + b[1].out + b[1].swapOut) - (a[1].in + a[1].out + a[1].swapOut)).map(([k, v]) => `<tr><td><b style="color:var(--fg)">${esc(k)}</b></td><td class="r up">${usd(v.in, 0)}</td><td class="r down">${usd(v.out, 0)}</td><td class="r cyan">${usd(v.swapOut, 0)}</td><td class="r">${v.n}</td></tr>`).join('')}</tbody></table></div>
     <div class="note" style="margin-top:10px">Swaps usually count as disposals for capital-gains purposes. The CSV includes date, type, asset, amount, fiat value, network, counterparty and hash — ready for Koinly / CoinTracker or your accountant. <b>Not tax advice.</b></div>` })}
   </div>`;
   $$('[data-ftype]', el).forEach((b) => (b.onclick = () => { S.actFilter.type = b.dataset.ftype; renderActivity(); }));
@@ -281,15 +538,16 @@ function renderRebalance() {
   const el = $('#tab-rebalance'); if (!S.assets.length) { el.innerHTML = emptyState(); return; }
   const p = plan(); const ok = Math.abs(p.sumT - 100) < 0.5; const live = S.mode === 'live';
   el.innerHTML = `
+  ${tabIntro('rebalance', 'Rebalance', 'Set target weights and review draft swaps. Nothing is sent until you approve it on your Tangem card.')}
   <div class="grid g-12">
-    ${panel({ cls: 'gold', dot: 'g', title: 'Target weights', sub: 'set your ideal mix', right: sampleChip(), body: `<div class="tools">${Object.keys(PRESETS).map((n) => `<button class="fchip" data-preset="${esc(n)}">${esc(n)}</button>`).join('')}</div>
+    ${panel({ cls: 'gold', dot: 'g', title: 'Target weights', info: 'targets', sub: 'set your ideal mix', right: sampleChip(), body: `<div class="tools">${Object.keys(PRESETS).map((n) => `<button class="fchip" data-preset="${esc(n)}">${esc(n)}</button>`).join('')}</div>
       ${p.rows.map((r) => `<div class="tgt-row"><b style="color:var(--fg)">${esc(r.k)}</b><input type="range" min="0" max="100" step="1" value="${r.tgt}" data-tgt="${esc(r.k)}"><input class="num" type="number" min="0" max="100" step="0.5" value="${+r.tgt.toFixed(1)}" data-tgtn="${esc(r.k)}"><span class="muted" style="text-align:right">${r.cur.toFixed(1)}%</span></div>`).join('')}
       <div class="sum-bar" style="background:${ok ? 'rgba(61,255,156,.07)' : 'rgba(255,93,108,.08)'};border:1px solid ${ok ? 'rgba(61,255,156,.3)' : 'rgba(255,93,108,.35)'}"><span class="${ok ? 'up' : 'down'}">Targets total ${p.sumT.toFixed(1)}%</span><span class="spacer"></span>${ok ? '✓ ready' : 'must equal 100%'}</div>
       <div class="kv" style="margin-top:12px"><label>Rebalance band</label><span><input class="num" type="number" id="band" value="${S.band}" min="0" max="50" step="0.5"> % drift before acting</span></div>
       <div class="note" style="margin-top:6px">Scam/unknown tokens are excluded. Weights are saved in this browser.</div>` })}
     <div class="grid">
-    ${panel({ cls: 'cyan', dot: 'c', title: 'Drift', sub: 'current vs target (white tick)', body: p.rows.map((r) => `<div class="bar-row" style="grid-template-columns:70px 1fr 120px"><span>${esc(r.k)}</span><div class="bar"><span style="width:${Math.min(100, r.cur)}%;${Math.abs(r.drift) > S.band ? (r.drift > 0 ? 'background:linear-gradient(90deg,var(--gold),var(--amber))' : 'background:linear-gradient(90deg,#4a8cff,var(--cyan))') : ''}"></span><i class="tgt" style="left:${Math.min(99.5, r.tgt)}%"></i></div><span style="text-align:right">${r.cur.toFixed(1)} → ${r.tgt.toFixed(1)}% <b class="${Math.abs(r.drift) > S.band ? (r.drift > 0 ? 'amber' : 'cyan') : 'muted'}">${r.drift > 0 ? '+' : ''}${r.drift.toFixed(1)}</b></span></div>`).join('') })}
-    ${panel({ cls: 'core', dot: 'g', title: 'Proposed swaps', sub: 'drafts only · nothing is executed', right: `<span class="chip gold">${p.swaps.length} draft${p.swaps.length === 1 ? '' : 's'}</span>`, body: !ok ? '<div class="empty"><b>Fix your targets</b>Weights must add up to 100% to draft swaps</div>' : p.swaps.length ? p.swaps.map((s, i) => `
+    ${panel({ cls: 'cyan', dot: 'c', title: 'Drift', info: 'drift', sub: 'current vs target (white tick)', body: p.rows.map((r) => `<div class="bar-row" style="grid-template-columns:70px 1fr 120px"><span>${esc(r.k)}</span><div class="bar"><span style="width:${Math.min(100, r.cur)}%;${Math.abs(r.drift) > S.band ? (r.drift > 0 ? 'background:linear-gradient(90deg,var(--gold),var(--amber))' : 'background:linear-gradient(90deg,#4a8cff,var(--cyan))') : ''}"></span><i class="tgt" style="left:${Math.min(99.5, r.tgt)}%"></i></div><span style="text-align:right">${r.cur.toFixed(1)} → ${r.tgt.toFixed(1)}% <b class="${Math.abs(r.drift) > S.band ? (r.drift > 0 ? 'amber' : 'cyan') : 'muted'}">${r.drift > 0 ? '+' : ''}${r.drift.toFixed(1)}</b></span></div>`).join('') })}
+    ${panel({ cls: 'core', dot: 'g', title: 'Proposed swaps', info: 'proposed-swaps', sub: 'drafts only · nothing is executed', right: `<span class="chip gold">${p.swaps.length} draft${p.swaps.length === 1 ? '' : 's'}</span>`, body: !ok ? '<div class="empty"><b>Fix your targets</b>Weights must add up to 100% to draft swaps</div>' : p.swaps.length ? p.swaps.map((s, i) => `
       <div class="swap-card"><span class="chip example draft">Draft — approve on your Tangem card</span>
         <div class="m-l">Swap ${i + 1} · ≈ ${usd(s.usd, 0)}${s.cross ? ' · cross-chain' : ''}</div>
         <div class="swap-line"><span>${amt(s.fromAmount)} ${esc(s.from.symbol)}</span><span class="muted" style="font-size:10px">${esc(s.from.chain)}</span><span class="arrow">⇄</span><span>${s.toAmount ? '≈ ' + amt(s.toAmount) : ''} ${esc(s.to.symbol)}</span><span class="muted" style="font-size:10px">${esc(s.to.chain)}</span></div>
@@ -345,14 +603,15 @@ function renderGuardian() {
   const al = S.alerts, high = al.filter((a) => a.sev === 'high').length, med = al.filter((a) => a.sev === 'med').length;
   const word = high ? 'ATTENTION' : med ? 'REVIEW' : 'ALL CLEAR', wc = high ? 'var(--red)' : med ? 'var(--amber)' : 'var(--green)';
   el.innerHTML = `
+  ${tabIntro('guardian', 'Guardian', 'Read-only rules on balances and activity, explained in plain English. Guardian never moves funds.')}
   <div class="grid g-12">
     <div class="grid">
-    ${panel({ cls: 'core', dot: high ? 'bad' : 'ok', title: 'Guardian status', sub: 'watching balances & activity', right: sampleChip(), body: `<div class="status-word" style="color:${wc};text-shadow:0 0 24px ${wc}66">${word}</div>
+    ${panel({ cls: 'core', dot: high ? 'bad' : 'ok', title: 'Guardian status', info: 'guardian-status', sub: 'watching balances & activity', right: sampleChip(), body: `<div class="status-word" style="color:${wc};text-shadow:0 0 24px ${wc}66">${word}</div>
       <div class="mini-grid" style="margin-top:12px"><div class="mini"><div class="m-l">High</div><div class="m-v down">${high}</div></div><div class="mini"><div class="m-l">Medium</div><div class="m-v amber">${med}</div></div><div class="mini"><div class="m-l">Info</div><div class="m-v cyan">${al.length - high - med}</div></div></div>
       <div class="note" style="margin-top:10px">Guardian is read-only: it explains what it sees and suggests a next step. It can never move funds.</div>` })}
-    ${panel({ cls: 'amber', title: 'Rules', sub: 'tune thresholds · saved locally', body: Object.entries(RULE_META).map(([k, [name, desc]]) => `<div class="rule"><div class="sw ${S.rules[k].on ? 'on' : ''}" data-rule="${k}"></div><div><h5>${name}</h5><p>${desc(S.rules[k])}</p></div><span class="chip">${al.filter((a) => a.rule === RULE_LABEL[k]).length}</span></div>`).join('') })}
+    ${panel({ cls: 'amber', title: 'Rules', info: 'rules', sub: 'tune thresholds · saved locally', body: Object.entries(RULE_META).map(([k, [name, desc]]) => `<div class="rule"><div class="sw ${S.rules[k].on ? 'on' : ''}" data-rule="${k}"></div><div><h5>${name}</h5><p>${desc(S.rules[k])}</p></div><span class="chip">${al.filter((a) => a.rule === RULE_LABEL[k]).length}</span></div>`).join('') })}
     </div>
-    ${panel({ cls: 'purple', dot: '', title: 'Alerts', sub: 'plain-English explanations', right: `<span class="chip purple">${al.length}</span>`, body: al.length ? al.map((a) => `<div class="alert ${a.sev}"><span class="sev"></span><div><div style="display:flex;gap:6px;align-items:center;margin-bottom:3px"><span class="chip ${a.sev === 'high' ? 'red' : a.sev === 'med' ? 'amber' : 'cyan'}">${a.sev === 'med' ? 'medium' : a.sev === 'low' ? 'info' : 'high'}</span><span class="chip">${esc(a.rule)}</span></div><h4>${esc(a.title)}</h4><p>${esc(a.text)}</p><div class="todo">→ ${esc(a.todo)}</div></div><time>${ago(a.time)}</time></div>`).join('') : '<div class="empty"><b>All clear</b>No rule fired on the current data</div>' })}
+    ${panel({ cls: 'purple', dot: '', title: 'Alerts', info: 'alerts', sub: 'plain-English explanations', right: `<span class="chip purple">${al.length}</span>`, body: al.length ? al.map((a) => `<div class="alert ${a.sev}"><span class="sev"></span><div><div style="display:flex;gap:6px;align-items:center;margin-bottom:3px"><span class="chip ${a.sev === 'high' ? 'red' : a.sev === 'med' ? 'amber' : 'cyan'}">${a.sev === 'med' ? 'medium' : a.sev === 'low' ? 'info' : 'high'}</span><span class="chip">${esc(a.rule)}</span></div><h4>${esc(a.title)}</h4><p>${esc(a.text)}</p><div class="todo">→ ${esc(a.todo)}</div></div><time>${ago(a.time)}</time></div>`).join('') : '<div class="empty"><b>All clear</b>No rule fired on the current data</div>' })}
   </div>`;
   $$('[data-rule]', el).forEach((s) => (s.onclick = () => { S.rules[s.dataset.rule].on = !S.rules[s.dataset.rule].on; saveSettings(); recompute(); }));
   $$('[data-rk]', el).forEach((i) => (i.onchange = () => { const [k, f] = i.dataset.rk.split('.'); S.rules[k][f] = Number(i.value) || 0; saveSettings(); recompute(); }));
@@ -376,14 +635,15 @@ function renderYield() {
   const idle = idleYield();
   const idleUsd = idle.reduce((s, x) => s + x.a.valueUsd, 0), yearly = idle.reduce((s, x) => s + x.a.valueUsd * x.o.apy / 100, 0);
   el.innerHTML = `
+  ${tabIntro('yield', 'Yield finder', 'Idle stables and stakeable assets, with listed options. Demo shows example rates; Live uses DeFiLlama.')}
   <div class="grid g-3">
-    ${panel({ cls: 'core', dot: 'g', title: 'Idle capital', sub: 'stables & stakeable assets not earning', right: ex ? '<span class="chip example">Example rates</span>' : '<span class="chip green">DeFiLlama · live rates</span>', body: `<div class="big-num gold">${usd(idleUsd, 0)}</div><div class="note">${idle.length} positions could be earning</div>` })}
-    ${panel({ cls: 'green', dot: 'ok', title: 'Potential yearly', sub: 'at best listed APY', body: `<div class="big-num up">+${usd(yearly, 0)}</div><div class="note">≈ ${usd(yearly / 12, 0)}/month · blended ${(idleUsd ? yearly / idleUsd * 100 : 0).toFixed(2)}% APY</div>` })}
-    ${panel({ cls: 'cyan', dot: 'c', title: 'How it works', sub: 'safety first', body: `<div class="note">Native staking (SOL, POL, TRX, TON…) runs <b>inside the Tangem app</b>. DeFi options need a swap/deposit that you approve on your card. The MCP itself can only request <b>swaps and transfers</b>.</div>` })}
+    ${panel({ cls: 'core', dot: 'g', title: 'Idle capital', info: 'idle-capital', sub: 'stables & stakeable assets not earning', right: ex ? '<span class="chip example">Example rates</span>' : '<span class="chip green">DeFiLlama · live rates</span>', body: `<div class="big-num gold">${usd(idleUsd, 0)}</div><div class="note">${idle.length} positions could be earning</div>` })}
+    ${panel({ cls: 'green', dot: 'ok', title: 'Potential yearly', info: 'potential-yearly', sub: 'at best listed APY', body: `<div class="big-num up">+${usd(yearly, 0)}</div><div class="note">≈ ${usd(yearly / 12, 0)}/month · blended ${(idleUsd ? yearly / idleUsd * 100 : 0).toFixed(2)}% APY</div>` })}
+    ${panel({ cls: 'cyan', dot: 'c', title: 'How it works', info: 'how-yield', sub: 'safety first', body: `<div class="note">Native staking (SOL, POL, TRX, TON…) runs <b>inside the Tangem app</b>. DeFi options need a swap/deposit that you approve on your card. The MCP itself can only request <b>swaps and transfers</b>.</div>` })}
   </div>
   <div class="grid g-2">
-    ${panel({ cls: 'gold', dot: 'g', title: 'Your idle assets', sub: 'best option per holding', wm: ex ? 'EXAMPLE' : '', body: idle.length ? `<div class="tbl-wrap"><table><thead><tr><th>Holding</th><th class="r">Value</th><th>Best option</th><th class="r">APY</th><th class="r">Est. / year</th></tr></thead><tbody>${idle.map(({ a, o }, i) => `<tr><td><div class="tok">${tokIc(a, i)}<div><b>${esc(a.symbol)}</b><small>${esc(a.chain)}</small></div></div></td><td class="r">${usd(a.valueUsd, 0)}</td><td>${esc(o.project)}${o.inApp ? ' <span class="chip cyan">in app</span>' : ''}</td><td class="r up">${o.apy.toFixed(2)}%</td><td class="r gold">+${usd(a.valueUsd * o.apy / 100, 0)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty"><b>Nothing idle</b>No stables or stakeable assets found</div>' })}
-    ${panel({ cls: 'purple', title: 'Options for your tokens', sub: ex ? 'example data — not live rates' : `source: ${esc(S.yields?.source)}`, right: ex ? '<span class="chip example">Example</span>' : '', wm: ex ? 'EXAMPLE' : '', body: `<div class="tbl-wrap" style="max-height:420px"><table><thead><tr><th>Token</th><th>Network</th><th>Protocol</th><th>Type</th><th class="r">APY</th><th class="r">TVL</th><th>Risk</th></tr></thead><tbody>${opts.filter((o) => S.assets.some((a) => a.symbol === o.symbol)).sort((a, b) => b.apy - a.apy).map((o) => `<tr><td><b style="color:var(--fg)">${esc(o.symbol)}</b></td><td>${esc(o.chain)}</td><td>${esc(o.project)}</td><td>${esc(o.kind)}</td><td class="r up">${o.apy.toFixed(2)}%</td><td class="r">${o.tvlUsd ? usd(o.tvlUsd, 0) : '—'}</td><td><span class="chip ${o.risk === 'Low' ? 'green' : 'amber'}">${esc(o.risk)}</span></td></tr>`).join('')}</tbody></table></div><div class="note" style="margin-top:8px">${ex ? 'EXAMPLE rates for the demo. LIVE mode pulls real pools from DeFiLlama for the tokens in your wallet.' : 'Rates change constantly; DYOR. Not financial advice.'}</div>` })}
+    ${panel({ cls: 'gold', dot: 'g', title: 'Your idle assets', info: 'idle-assets', sub: 'best option per holding', wm: ex ? 'EXAMPLE' : '', body: idle.length ? `<div class="tbl-wrap"><table><thead><tr><th>Holding</th><th class="r">Value</th><th>Best option</th><th class="r">APY</th><th class="r">Est. / year</th></tr></thead><tbody>${idle.map(({ a, o }, i) => `<tr><td><div class="tok">${tokIc(a, i)}<div><b>${esc(a.symbol)}</b><small>${esc(a.chain)}</small></div></div></td><td class="r">${usd(a.valueUsd, 0)}</td><td>${esc(o.project)}${o.inApp ? ' <span class="chip cyan">in app</span>' : ''}</td><td class="r up">${o.apy.toFixed(2)}%</td><td class="r gold">+${usd(a.valueUsd * o.apy / 100, 0)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty"><b>Nothing idle</b>No stables or stakeable assets found</div>' })}
+    ${panel({ cls: 'purple', title: 'Options for your tokens', info: 'yield-options', sub: ex ? 'example data — not live rates' : `source: ${esc(S.yields?.source)}`, right: ex ? '<span class="chip example">Example</span>' : '', wm: ex ? 'EXAMPLE' : '', body: `<div class="tbl-wrap" style="max-height:420px"><table><thead><tr><th>Token</th><th>Network</th><th>Protocol</th><th>Type</th><th class="r">APY</th><th class="r">TVL</th><th>Risk</th></tr></thead><tbody>${opts.filter((o) => S.assets.some((a) => a.symbol === o.symbol)).sort((a, b) => b.apy - a.apy).map((o) => `<tr><td><b style="color:var(--fg)">${esc(o.symbol)}</b></td><td>${esc(o.chain)}</td><td>${esc(o.project)}</td><td>${esc(o.kind)}</td><td class="r up">${o.apy.toFixed(2)}%</td><td class="r">${o.tvlUsd ? usd(o.tvlUsd, 0) : '—'}</td><td><span class="chip ${o.risk === 'Low' ? 'green' : 'amber'}">${esc(o.risk)}</span></td></tr>`).join('')}</tbody></table></div><div class="note" style="margin-top:8px">${ex ? 'EXAMPLE rates for the demo. LIVE mode pulls real pools from DeFiLlama for the tokens in your wallet.' : 'Rates change constantly; DYOR. Not financial advice.'}</div>` })}
   </div>`;
 }
 
@@ -428,14 +688,15 @@ const fmtLocal = (iso) => iso ? new Date(iso).toLocaleString('en-GB', { day: '2-
 function renderAgent() {
   const el = $('#tab-agent'); if (!el) return;
   const b = $('#agentBadge'); if (b) { b.textContent = AG.unseen; b.classList.toggle('show', AG.unseen > 0); }
-  const st = AG.status; if (!st) { el.innerHTML = '<div class="empty">Loading agent…</div>'; return; }
+  const st = AG.status; if (!st) { el.innerHTML = '<div class="loading"><span class="spin" style="border-color:rgba(255,255,255,.2);border-top-color:var(--cyan)"></span> Loading agent…</div>'; return; }
   const r = AG.reports.find((x) => x.id === AG.sel) || AG.reports[0];
   const provLabel = st.provider === 'deepseek' ? 'DeepSeek direct' : st.provider === 'openrouter' ? 'OpenRouter → DeepSeek' : 'Sample · no key';
   const au = st.auto;
   el.innerHTML = `
-  <div class="grid" style="grid-template-columns:370px 1fr;align-items:start">
+  ${tabIntro('agent', 'AI agent', 'A DeepSeek analyst that reads this snapshot and writes a report. Drafts stay drafts until you approve them on your card.')}
+  <div class="grid agent-layout" style="grid-template-columns:minmax(300px,380px) 1fr;align-items:start">
     <div class="grid">
-      ${panel({ cls: 'core', dot: st.hasKey ? 'ok' : 'g', title: 'DeepSeek agent', sub: 'reads your snapshot · proposes only', right: `<span class="chip ${st.hasKey ? 'green' : 'example'}">${esc(provLabel)}</span>`, body: `
+      ${panel({ cls: 'core', dot: st.hasKey ? 'ok' : 'g', title: 'DeepSeek agent', info: 'deepseek-agent', sub: 'reads your snapshot · proposes only', right: `<span class="chip ${st.hasKey ? 'green' : 'example'}">${esc(provLabel)}</span>`, body: `
         <button class="btn primary scan-btn" id="agScan" ${st.scanning ? 'disabled' : ''}>${st.scanning ? '<span class="spin"></span> Scanning wallet…' : '◎ Scan now'}</button>
         <div class="kv" style="margin-top:10px"><label>Model</label><select id="agModel" ${st.hasKey ? '' : 'disabled'}>${st.models.map((m) => `<option ${m === st.model ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></div>
         <div class="kv"><label>Wallet data</label><span>${S.snap?.sample ? '<span class="gold">Demo sample wallet</span>' : S.mode === 'live' ? '<span class="up">Live Tangem wallet</span>' : esc(S.mode)}</span></div>
@@ -443,15 +704,15 @@ function renderAgent() {
         ${st.lastError ? `<p class="down" style="font-family:var(--mono);font-size:10px">${esc(st.lastError)}</p>` : ''}
         ${st.hasKey ? '' : `<div class="keynote"><b>Add a key to use real DeepSeek</b>Put <code>DEEPSEEK_API_KEY=…</code> or <code>OPENROUTER_API_KEY=…</code> in <code>.env</code> (see README) and restart. Until then, reports are a <strong class="gold">SAMPLE</strong> built locally from your dashboard data.</div>`}
         <div class="note" style="margin-top:8px">Sends balances, allocation, flags, activity (shortened addresses), drift, alerts and yield options only. No keys or seed phrases exist in this app.</div>` })}
-      ${panel({ cls: 'amber', dot: au.enabled ? 'ok' : '', title: 'Auto-report', sub: 'server-side · while the app is open', right: `<div class="sw ${au.enabled ? 'on' : ''}" id="agAuto"></div>`, body: `
+      ${panel({ cls: 'amber', dot: au.enabled ? 'ok' : '', title: 'Auto-report', info: 'auto-report', sub: 'server-side · while the app is open', right: `<div class="sw ${au.enabled ? 'on' : ''}" id="agAuto"></div>`, body: `
         <div class="tools">${st.intervals.map((i) => `<button class="fchip ${au.interval === i ? 'on' : ''}" data-agint="${i}">${i}</button>`).join('')}</div>
         <div class="kv"><label>Status</label><span class="${au.enabled ? 'up' : 'muted'}">${au.enabled ? `On · every ${esc(au.interval)}${au.intervalMs < 60000 ? ` (test ${Math.round(au.intervalMs / 1000)}s)` : ''}` : 'Off'}</span></div>
         <div class="kv"><label>Next run</label><span id="agNext">${au.nextAt ? fmtLocal(au.nextAt) : '—'}</span></div>
         <div class="kv"><label>Last run</label><span>${au.lastAt ? `${fmtLocal(au.lastAt)}<br><small class="muted">${esc(au.lastOutcome || '')}</small>` : '—'}</span></div>
         <div class="rule" style="border-top:1px solid var(--line);margin-top:6px"><div class="sw ${AG.notify ? 'on' : ''}" id="agNotify"></div><div><h5>Browser notifications</h5><p>Ping me when a report is urgent (high/medium)</p></div><span></span></div>` })}
-      ${panel({ title: 'Report history', sub: 'local time', right: `<span class="chip">${AG.reports.length}</span>${AG.reports.length ? '<button class="btn sm" id="agClear">Clear</button>' : ''}`, body: AG.reports.length ? `<div class="hist">${AG.reports.map((x) => `<div class="hist-item ${r && x.id === r.id ? 'on' : ''}" data-agsel="${x.id}"><span class="dot ${x.urgency === 'high' ? 'bad' : x.urgency === 'medium' ? 'wait' : 'ok'}" style="animation:none"></span><div><div class="hi-t">${esc(x.summary)}</div><div class="hi-m">${fmtLocal(x.createdAt)} · ${x.trigger}${x.sample ? ' · SAMPLE' : ''}${x.walletSample ? ' · demo wallet' : ''}</div></div></div>`).join('')}</div>` : '<div class="empty">No reports yet — hit Scan now</div>' })}
+      ${panel({ title: 'Report history', info: 'report-history', sub: 'local time', right: `<span class="chip">${AG.reports.length}</span>${AG.reports.length ? '<button class="btn sm" id="agClear">Clear</button>' : ''}`, body: AG.reports.length ? `<div class="hist">${AG.reports.map((x) => `<button type="button" class="hist-item ${r && x.id === r.id ? 'on' : ''}" data-agsel="${x.id}" aria-pressed="${r && x.id === r.id}"><div class="hi-top"><time class="hi-time">${esc(fmtLocal(x.createdAt))}</time><span class="chip">${esc(x.sample ? 'SAMPLE' : (x.model || x.provider || 'model'))}</span>${x.walletSample ? '<span class="chip gold">Demo wallet</span>' : ''}<span class="hi-score">${x.health && x.health.score != null ? x.health.score + '/100' : '—'}</span><span class="chip ${urgCls(x.urgency)}">${esc(x.urgency || 'none')}</span></div><div class="hi-t">${esc(x.summary)}</div></button>`).join('')}</div>` : '<div class="empty"><b>No reports yet</b>Run Scan now to generate the first one</div>' })}
     </div>
-    <div class="grid">${r ? agentReportView(r) : `<div class="panel core"><div class="empty" style="padding:70px"><b>Your AI wallet analyst</b>Scan now for a health breakdown, rebalance drafts, risk warnings and yield ideas.<br>Or switch on Auto-report and get one every hour.</div></div>`}</div>
+    <div class="grid">${r ? agentReportView(r) : `<div class="panel core"><div class="empty" style="padding:72px 28px"><b>Your AI wallet analyst</b>Run Scan now for a health breakdown, risk warnings, rebalance drafts and yield ideas. Or switch on Auto-report for a scheduled one. Suggestions stay drafts until you approve them on your Tangem card.</div></div>`}</div>
   </div>`;
   $('#agScan', el).onclick = agentScan;
   const ms = $('#agModel', el); if (ms) ms.onchange = async () => { AG.status = await api('/api/agent/model', { method: 'POST', body: { model: ms.value } }); toast(`Model: ${ms.value}`); };
@@ -467,16 +728,21 @@ function renderAgent() {
 }
 function agentReportView(r) {
   const hc = r.health.score >= 80 ? 'var(--green)' : r.health.score >= 60 ? 'var(--amber)' : 'var(--red)';
+  const model = r.sample ? 'Sample generator' : (r.model || r.provider || 'model');
+  const rows = r.health.breakdown || [];
   return `
-  ${panel({ cls: 'core', dot: r.urgency === 'high' ? 'bad' : r.urgency === 'medium' ? 'wait' : 'ok', title: 'Agent report', sub: `${fmtLocal(r.createdAt)} · ${r.trigger} · ${r.provider === 'sample' ? 'sample generator' : esc(r.model)}${r.ms ? ` · ${(r.ms / 1000).toFixed(1)}s` : ''}`, right: `${r.sample ? '<span class="chip example">Sample report</span>' : '<span class="chip green">DeepSeek</span>'}${r.walletSample ? '<span class="chip gold">Demo wallet</span>' : ''}<span class="chip ${urgCls(r.urgency)}">Urgency · ${esc(r.urgency)}</span>`, body: `<div class="agent-summary">${esc(r.summary)}</div>` })}
-  <div class="grid g-2">
-    ${panel({ cls: 'cyan', dot: 'c', title: 'Health breakdown', sub: 'score explanation', body: `<div class="ring-wrap">${ring(r.health.score, hc, 96, 'agent score')}<div class="note" style="flex:1">${esc(r.health.explanation)}</div></div>
-      <div style="margin-top:10px">${r.health.breakdown.map((x) => `<div class="bd-row"><span class="bd-i ${x.impact < 0 ? 'down' : x.impact > 0 ? 'up' : 'muted'}">${x.impact > 0 ? '+' : ''}${x.impact}</span><div><b>${esc(x.factor)}</b><p>${esc(x.detail)}</p></div></div>`).join('') || '<div class="note">No deductions.</div>'}</div>` })}
-    ${panel({ cls: 'red', dot: r.risks.some((x) => x.severity === 'high') ? 'bad' : 'ok', title: 'Risk warnings', sub: 'plain English', right: `<span class="chip">${r.risks.length}</span>`, body: r.risks.length ? r.risks.map((x) => `<div class="alert ${x.severity === 'high' ? 'high' : x.severity === 'medium' ? 'med' : 'low'}" style="grid-template-columns:auto 1fr"><span class="sev"></span><div><h4>${esc(x.title)}</h4><p>${esc(x.detail)}</p>${x.action ? `<div class="todo">→ ${esc(x.action)}</div>` : ''}</div></div>`).join('') : '<div class="empty"><b>No risks flagged</b></div>' })}
-    ${panel({ cls: 'gold', dot: 'g', title: 'Rebalance opportunities', sub: 'drafts · approve on your Tangem card', right: `<span class="chip gold">${r.rebalance.length}</span>`, body: r.rebalance.length ? r.rebalance.map((x, i) => `<div class="swap-card"><span class="chip example draft">Draft — approve on card</span><div class="m-l">Opportunity ${i + 1} · ≈ ${usd(x.amountUsd, 0)}</div><div class="swap-line"><span>${x.fromAmount ? amt(x.fromAmount) + ' ' : ''}${esc(x.from)}</span><span class="muted" style="font-size:10px">${esc(x.fromChain || '')}</span><span class="arrow">⇄</span><span>${esc(x.to)}</span><span class="muted" style="font-size:10px">${esc(x.toChain || '')}</span></div><p>${esc(x.reason)}</p><div style="margin-top:8px"><button class="btn sm ${S.mode === 'live' ? 'primary' : 'cyan'}" data-agreq="${i}">${S.mode === 'live' ? 'Review & send to Tangem app' : 'Preview request'}</button></div></div>`).join('') : '<div class="empty"><b>No swaps needed</b>Within your rebalance band</div>' })}
-    ${panel({ cls: 'green', dot: 'ok', title: 'Yield ideas', sub: r.walletSample || r.sample ? 'based on example rates' : 'based on live rates', body: r.yield.length ? r.yield.map((y) => `<div class="flag ok"><div class="ic">%</div><div><h4>${esc(y.asset)} <span class="muted" style="font-weight:500">· ${esc(y.chain)}</span> <span class="chip green">${Number(y.estApy).toFixed(2)}% APY</span> <span class="chip gold">+${usd(y.estYearlyUsd, 0)}/yr</span></h4><p>${esc(y.idea)}</p></div></div>`).join('') : '<div class="empty">No yield ideas</div>' })}
-  </div>`;
+  ${panel({ cls: 'core', dot: r.urgency === 'high' ? 'bad' : r.urgency === 'medium' ? 'wait' : 'ok', title: 'Agent report', info: 'agent-report', sub: `${fmtLocal(r.createdAt)} · ${r.trigger} · ${esc(model)}${r.ms ? ` · ${(r.ms / 1000).toFixed(1)}s` : ''}`, right: `${r.sample ? '<span class="chip example">Sample report</span>' : '<span class="chip green">DeepSeek</span>'}${r.walletSample ? '<span class="chip gold">Demo wallet</span>' : ''}<span class="chip ${urgCls(r.urgency)}">Urgency · ${esc(r.urgency)}</span>`, body: `<div class="rpt-meta"><span class="chip">Health ${r.health.score}/100</span><span class="chip">${esc(r.walletMode || (r.walletSample ? 'demo' : ''))}</span>${r.usage && r.usage.total_tokens ? `<span class="chip">${r.usage.total_tokens} tokens</span>` : ''}</div><div class="agent-summary md">${md(r.summary)}</div>` })}
+  <div class="grid g-2 rpt-section">
+    ${panel({ cls: 'cyan', dot: 'c', title: 'Health breakdown', info: 'health-breakdown', sub: 'every deduction listed', body: `<div class="ring-wrap">${ring(r.health.score, hc, 96, 'score')}<div class="md" style="flex:1">${md(r.health.explanation || 'No explanation returned.')}</div></div>
+      <div style="margin-top:12px">${rows.length ? rows.map((x) => `<div class="bd-row"><span class="bd-i ${x.impact < 0 ? 'down' : x.impact > 0 ? 'up' : 'muted'}">${x.impact > 0 ? '+' : ''}${x.impact}</span><div><b>${esc(x.factor)}</b><div class="md">${md(x.detail)}</div></div></div>`).join('') : '<div class="empty"><b>No deductions</b>The analyst listed no score adjustments.</div>'}</div>` })}
+    ${panel({ cls: 'red', dot: (r.risks || []).some((x) => x.severity === 'high') ? 'bad' : 'ok', title: 'Risk warnings', info: 'risk-warnings', sub: 'alerts raised in this report', right: `<span class="chip">${(r.risks || []).length}</span>`, body: (r.risks || []).length ? r.risks.map((x) => `<div class="alert ${x.severity === 'high' ? 'high' : x.severity === 'medium' ? 'med' : 'low'}" style="grid-template-columns:auto 1fr"><span class="sev"></span><div><h4>${esc(x.title)}</h4><div class="md">${md(x.detail)}</div>${x.action ? `<div class="todo">→ ${esc(x.action)}</div>` : ''}</div></div>`).join('') : '<div class="empty"><b>No risks flagged</b>The analyst did not raise any alerts.</div>' })}
+    ${panel({ cls: 'gold', dot: 'g', title: 'Rebalance opportunities', info: 'rebalance-opps', sub: 'drafts · approve on your Tangem card', right: `<span class="chip gold">${(r.rebalance || []).length}</span>`, body: (r.rebalance || []).length ? r.rebalance.map((x, i) => `<div class="swap-card"><span class="chip example draft">Draft — approve on card</span><div class="m-l">Opportunity ${i + 1} · ≈ ${usd(x.amountUsd, 0)}</div><div class="swap-line"><span>${x.fromAmount ? amt(x.fromAmount) + ' ' : ''}${esc(x.from)}</span><span class="muted" style="font-size:10px">${esc(x.fromChain || '')}</span><span class="arrow">⇄</span><span>${esc(x.to)}</span><span class="muted" style="font-size:10px">${esc(x.toChain || '')}</span></div><div class="md">${md(x.reason)}</div><div style="margin-top:8px"><button class="btn sm ${S.mode === 'live' ? 'primary' : 'cyan'}" data-agreq="${i}">${S.mode === 'live' ? 'Review & send to Tangem app' : 'Preview request'}</button></div></div>`).join('') : '<div class="empty"><b>No swaps needed</b>The analyst stayed inside your rebalance band.</div>' })}
+    ${panel({ cls: 'green', dot: 'ok', title: 'Yield ideas', info: 'yield-ideas', sub: r.walletSample || r.sample ? 'based on example rates' : 'based on live rates', body: (r.yield || []).length ? r.yield.map((y) => `<div class="flag ok"><div class="ic">%</div><div><h4>${esc(y.asset)} <span class="muted" style="font-weight:500">· ${esc(y.chain)}</span> <span class="chip green">${Number(y.estApy).toFixed(2)}% APY</span> <span class="chip gold">+${usd(y.estYearlyUsd, 0)}/yr</span></h4><div class="md">${md(y.idea)}</div></div></div>`).join('') : '<div class="empty">No yield ideas in this report</div>' })}
+  </div>
+  ${panel({ title: 'Analyst summary', info: 'agent-report', sub: 'full write-up', body: `<div class="md">${md(r.summary)}</div>${r.health && r.health.explanation ? `<div class="md" style="margin-top:12px">${md(r.health.explanation)}</div>` : ''}` })}
+`;
 }
+
 async function agentScan() {
   const c = agentContext(); if (!c) return toast('Load a wallet first');
   await api('/api/agent/context', { method: 'POST', body: c });
@@ -498,21 +764,22 @@ function renderConsole() {
   const el = $('#tab-console'); const m = S.mcp; const tools = m.tools || [];
   const roles = ['balances', 'activity', 'addresses', 'pay', 'swap', 'transfer', 'status'];
   el.innerHTML = `
+  ${tabIntro('console', 'MCP console', 'Connection status, tools and role mapping. Request-type tools stay blocked unless you confirm them.')}
   <div class="grid g-3">
-    ${panel({ cls: 'core', dot: m.status === 'connected' ? 'ok' : m.status === 'error' ? 'bad' : m.status === 'disconnected' ? '' : 'wait', title: 'Tangem MCP', sub: esc(m.mcpUrl || 'https://mcp.tangem.org/mcp'), right: `<span class="chip ${m.status === 'connected' ? 'green' : m.status === 'error' ? 'red' : 'amber'}">${esc(m.status)}</span>`, body: `
+    ${panel({ cls: 'core', dot: m.status === 'connected' ? 'ok' : m.status === 'error' ? 'bad' : m.status === 'disconnected' ? '' : 'wait', title: 'Tangem MCP', info: 'mcp-status', sub: esc(m.mcpUrl || 'https://mcp.tangem.org/mcp'), right: `<span class="chip ${m.status === 'connected' ? 'green' : m.status === 'error' ? 'red' : 'amber'}">${esc(m.status)}</span>`, body: `
       <div class="kv"><label>Transport</label><span>${esc(m.transport || '—')}</span></div>
       <div class="kv"><label>Server</label><span>${esc(m.serverInfo ? `${m.serverInfo.name} ${m.serverInfo.version || ''}` : '—')}</span></div>
       <div class="kv"><label>Tools</label><span>${tools.length}</span></div>
       ${m.authUrl ? `<p><a class="btn primary" href="${esc(m.authUrl)}" target="_blank" rel="noopener">Open Tangem authorisation (QR) ↗</a></p>` : ''}
       ${m.error ? `<p class="down" style="font-family:var(--mono);font-size:10px">${esc(m.error)}</p>` : ''}
       <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px"><button class="btn sm cyan" id="cConnect">${m.status === 'connected' ? 'Reconnect' : 'Connect'}</button><button class="btn sm" id="cDisc">Disconnect</button><button class="btn sm gold" id="cImport">Import JSON</button></div>` })}
-    ${panel({ cls: 'cyan', title: 'Role mapping', sub: 'auto-detected · pin to override', span: 'span2', body: `${roles.map((r) => `<div class="kv"><label>${r}</label><span style="display:flex;gap:6px"><select data-role="${r}" style="flex:1"><option value="">${S.mcpRoles?.[r] ? `auto: ${esc(S.mcpRoles[r])}` : '— none —'}</option>${tools.map((t) => `<option ${S.mcpMap?.[r]?.tool === t.name ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select><input class="txt" data-rargs="${r}" placeholder='args JSON e.g. {"limit":100}' value='${esc(S.mcpMap?.[r]?.args ? JSON.stringify(S.mcpMap[r].args) : '')}' style="width:200px"></span></div>`).join('')}<div style="display:flex;gap:6px;margin-top:8px"><button class="btn sm primary" id="cSaveMap">Save mapping → tangem-map.json</button><button class="btn sm cyan" id="cPull">Pull live snapshot</button></div>` })}
+    ${panel({ cls: 'cyan', title: 'Role mapping', info: 'role-mapping', sub: 'auto-detected · pin to override', span: 'span2', body: `${roles.map((r) => `<div class="kv"><label>${r}</label><span style="display:flex;gap:6px"><select data-role="${r}" style="flex:1"><option value="">${S.mcpRoles?.[r] ? `auto: ${esc(S.mcpRoles[r])}` : '— none —'}</option>${tools.map((t) => `<option ${S.mcpMap?.[r]?.tool === t.name ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select><input class="txt" data-rargs="${r}" placeholder='args JSON e.g. {"limit":100}' value='${esc(S.mcpMap?.[r]?.args ? JSON.stringify(S.mcpMap[r].args) : '')}' style="width:200px"></span></div>`).join('')}<div style="display:flex;gap:6px;margin-top:8px"><button class="btn sm primary" id="cSaveMap">Save mapping → tangem-map.json</button><button class="btn sm cyan" id="cPull">Pull live snapshot</button></div>` })}
   </div>
   <div class="grid g-12">
-    ${panel({ title: 'Tools', sub: 'click to inspect schema', right: `<span class="chip">${tools.length}</span>`, body: tools.length ? tools.map((t) => `<div class="tool-item ${consoleSel === t.name ? 'on' : ''}" data-tool="${esc(t.name)}"><b>${esc(t.name)}</b><p>${esc((t.description || '').slice(0, 160))}</p></div>`).join('') : '<div class="empty"><b>Not connected</b>Connect to list the Tangem MCP tools.<br>Schemas are saved to logs/tools.json</div>' })}
-    ${panel({ cls: 'purple', title: 'Run a tool', sub: 'read tools run directly · request tools need confirmation', body: consoleSel ? (() => { const t = tools.find((x) => x.name === consoleSel); return `<div class="kv"><label>Tool</label><span class="cyan">${esc(t.name)}</span></div><div class="m-l" style="margin:6px 0 4px">Input schema</div><pre class="code" style="max-height:180px">${esc(JSON.stringify(t.inputSchema, null, 2))}</pre><div class="m-l" style="margin:8px 0 4px">Arguments</div><textarea id="cArgs" style="min-height:80px">{}</textarea><div style="margin-top:8px"><button class="btn sm primary" id="cRun">Run</button></div><pre class="code" id="cOut" style="margin-top:8px">—</pre>`; })() : '<div class="empty">Select a tool on the left</div>' })}
+    ${panel({ title: 'Tools', info: 'tools', sub: 'click to inspect schema', right: `<span class="chip">${tools.length}</span>`, body: tools.length ? tools.map((t) => `<div class="tool-item ${consoleSel === t.name ? 'on' : ''}" data-tool="${esc(t.name)}"><b>${esc(t.name)}</b><p>${esc((t.description || '').slice(0, 160))}</p></div>`).join('') : '<div class="empty"><b>Not connected</b>Connect to list the Tangem MCP tools.<br>Schemas are saved to logs/tools.json</div>' })}
+    ${panel({ cls: 'purple', title: 'Run a tool', info: 'run-tool', sub: 'read tools run directly · request tools need confirmation', body: consoleSel ? (() => { const t = tools.find((x) => x.name === consoleSel); return `<div class="kv"><label>Tool</label><span class="cyan">${esc(t.name)}</span></div><div class="m-l" style="margin:6px 0 4px">Input schema</div><pre class="code" style="max-height:180px">${esc(JSON.stringify(t.inputSchema, null, 2))}</pre><div class="m-l" style="margin:8px 0 4px">Arguments</div><textarea id="cArgs" style="min-height:80px">{}</textarea><div style="margin-top:8px"><button class="btn sm primary" id="cRun">Run</button></div><pre class="code" id="cOut" style="margin-top:8px">—</pre>`; })() : '<div class="empty">Select a tool on the left</div>' })}
   </div>
-  ${panel({ title: 'Connection log', sub: 'mcp-remote / OAuth output', body: `<pre class="code" style="max-height:220px">${esc((m.log || []).join('\n') || '—')}</pre>` })}`;
+  ${panel({ title: 'Connection log', info: 'mcp-status', sub: 'mcp-remote / OAuth output', body: `<pre class="code" style="max-height:220px">${esc((m.log || []).join('\n') || '—')}</pre>` })}`;
   $('#cConnect', el).onclick = () => openConnect();
   $('#cDisc', el).onclick = async () => { S.mcp = await api('/api/live/disconnect', { method: 'POST' }); renderConsole(); updateMcpBtn(); };
   $('#cImport', el).onclick = openImport;
@@ -568,31 +835,68 @@ function openImport() {
 // ── shell: header, ticker, chips, tabs, mode ────────────────────────────────
 function emptyState() {
   if (S.mode === 'live') return `<div class="panel core"><div class="empty" style="padding:60px"><b>Connect your Tangem wallet</b>LIVE mode reads your real balances through the Tangem MCP.<br>Every transaction still needs your card.<br><br><button class="btn primary" onclick="window.__connect()">Connect Tangem MCP</button> <button class="btn" onclick="window.__mode('demo')">Back to demo</button></div></div>`;
-  return '<div class="empty">Loading…</div>';
+  return '<div class="loading"><span class="spin" style="border-color:rgba(255,255,255,.2);border-top-color:var(--cyan)"></span> Loading wallet…</div>';
 }
 window.__connect = () => openConnect(); window.__mode = (m) => setMode(m);
 
+function toneStat(el, up, down, mode) {
+  if (!el) return;
+  el.classList.toggle('up', !!up);
+  el.classList.toggle('down', !!down);
+  if (mode) {
+    el.classList.remove('ok', 'warn', 'bad');
+    if (mode !== 'none') el.classList.add(mode);
+  }
+}
 function renderShell() {
   $('#modeToggle').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.mode === (S.mode === 'import' ? 'live' : S.mode)));
-  $('#hsTotal').textContent = S.assets.length ? usd(S.total, 0) : '—';
+  if (S.assets.length) countUp($('#hsTotal'), S.total, (v) => usd(v, 0));
+  else { $('#hsTotal').textContent = '—'; countUpPrev.hsTotal = undefined; }
   $('#hs24').innerHTML = S.assets.length ? `<span class="${cls(S.ch24)}">${pct(S.ch24)}</span>` : '—';
   $('#hs7').innerHTML = S.assets.length ? `<span class="${cls(S.ch7)}">${pct(S.ch7)}</span>` : '—';
-  $('#hsHealth').textContent = S.health ? `${S.health.score}/100` : '—';
+  if (S.health) countUp($('#hsHealth'), S.health.score, (v) => `${Math.round(v)}/100`);
+  else { $('#hsHealth').textContent = '—'; countUpPrev.hsHealth = undefined; }
+  toneStat($('#hstat24'), S.assets.length && S.ch24 > 0, S.assets.length && S.ch24 < 0);
+  toneStat($('#hstat7'), S.assets.length && S.ch7 > 0, S.assets.length && S.ch7 < 0);
+  const sc = S.health ? (S.health.score >= 80 ? 'ok' : S.health.score >= 60 ? 'warn' : 'bad') : 'none';
+  toneStat($('#hstatHealth'), false, false, sc);
+  if ($('#hsHealth')) $('#hsHealth').className = 'hs-v ' + (sc === 'ok' ? 'up' : sc === 'warn' ? 'amber' : sc === 'bad' ? 'down' : 'cyan');
+  const spark7 = portfolioSpark(168);
+  const spark24 = portfolioSpark(24);
+  const setSpark = (id, pts, color) => { const el = $(id); if (el) el.innerHTML = pts ? sparkSvg(pts, 72, 22, color) : ''; };
+  setSpark('#hsSparkTotal', spark7, 'var(--gold)');
+  setSpark('#hsSpark24', spark24, 'auto');
+  setSpark('#hsSpark7', spark7, 'auto');
   const n = (S.alerts || []).filter((a) => a.sev !== 'low').length; const b = $('#alertBadge'); b.textContent = n; b.classList.toggle('show', n > 0);
   const t = S.assets.filter((a) => a.priceUsd && a.verified !== false).reduce((m, a) => (m[a.symbol] ? m : { ...m, [a.symbol]: a }), {});
-  const items = Object.values(t).map((a) => `<span>${esc(a.symbol)} <b>${usd(a.priceUsd)}</b> <span class="${cls(a.ch24)}">${pct(a.ch24)}</span></span>`).join('');
-  $('#ticker').innerHTML = items ? items + items : '<span>TANGEM MCP · WALLET COMMAND</span>';
+  const items = Object.values(t).map((a) => `<span data-sym="${esc(a.symbol)}">${esc(a.symbol)} <b>${usd(a.priceUsd)}</b> <span class="${cls(a.ch24)}">${pct(a.ch24)}</span></span>`).join('');
+  const track = $('#ticker');
+  const sig = Object.keys(t).sort().join(',');
+  const html = items ? items + items : '<span>TANGEM MCP · WALLET COMMAND</span>';
+  if (track.dataset.sig === sig && items) {
+    for (const node of track.querySelectorAll(':scope > span[data-sym]')) {
+      const a = t[node.dataset.sym]; if (!a) continue;
+      const b = node.querySelector('b'); if (b) b.textContent = usd(a.priceUsd);
+      const c = node.querySelector('span'); if (c) { c.className = cls(a.ch24); c.textContent = pct(a.ch24); }
+    }
+  } else { track.innerHTML = html; track.dataset.sig = sig; }
+  paintPriceAge();
   const chips = [];
   if (S.snap?.sample) chips.push('<span class="sess-chip sample">◆ Demo · sample data</span>');
-  else if (S.mode === 'import') chips.push('<span class="sess-chip cyan">Imported JSON</span>');
-  else if (S.snap) chips.push('<span class="sess-chip green">● Live · Tangem MCP</span>');
-  if (S.mcp.mock && S.mode === 'live') chips.push('<span class="sess-chip red">MOCK MCP · rehearsal data</span>');
-  chips.push(`<span class="sess-chip ${S.priceSource === 'coingecko' ? 'cyan' : 'gold'}">Prices · ${esc(S.priceSource)}</span>`);
-  if (S.snap) chips.push(`<span class="sess-chip">${esc(S.snap.wallet?.name || '')}</span>`, `<span class="sess-chip">Updated ${fmtTime(S.snap.fetchedAt)}</span>`);
-  chips.push('<span class="sess-chip">Read-only · transfers & swaps need your card</span>');
-  (S.snap?.errors || []).forEach((e) => chips.push(`<span class="sess-chip red" title="${esc(e)}">MCP: ${esc(e.slice(0, 60))}</span>`));
+  else if (S.mode === 'import') chips.push('<span class="sess-chip cyan"><span class="dot c"></span>Imported JSON</span>');
+  else if (S.snap) chips.push('<span class="sess-chip green"><span class="dot ok" style="animation:none"></span>Live · Tangem MCP</span>');
+  if (S.mcp.mock && S.mode === 'live') chips.push('<span class="sess-chip red"><span class="dot bad"></span>MOCK MCP · rehearsal data</span>');
+  const liveSrc = S.priceSource === 'coingecko' || S.priceSource === 'binance';
+  chips.push(`<span class="sess-chip ${liveSrc ? 'cyan' : 'gold'}"><span class="dot ${liveSrc ? 'c' : 'g'}"></span>${esc(priceAgeText())}</span>`);
+  if (S.snap) {
+    chips.push(`<span class="sess-chip purple"><span class="dot" style="background:var(--purple);box-shadow:0 0 8px var(--purple)"></span>${esc(S.snap.wallet?.name || 'Wallet')}</span>`);
+    chips.push(`<span class="sess-chip amber"><span class="dot wait" style="animation:none"></span>Updated ${fmtTime(S.snap.fetchedAt)}</span>`);
+  }
+  chips.push('<span class="sess-chip green"><span class="dot ok" style="animation:none"></span>Read-only · transfers & swaps need your card</span>');
+  (S.snap?.errors || []).forEach((e) => chips.push(`<span class="sess-chip red" title="${esc(e)}"><span class="dot bad"></span>MCP: ${esc(e.slice(0, 60))}</span>`));
   $('#chipsRow').innerHTML = chips.join('');
-  $('#foot').innerHTML = ['<span class="fc gold">#TangemBuild</span>', '<span class="fc cyan">Tangem Build · MCP Workshop</span>', '<span class="fc">Health · Tax · Rebalance · Guardian · Yield</span>', `<span class="fc">${S.snap?.sample ? 'Sample data' : S.mode === 'import' ? 'Imported' : 'Live wallet'}</span>`, '<span class="fc">No keys shared · approve on card</span>'].join('');
+  const footMode = S.snap?.sample ? '<span class="fc sample">Sample data</span>' : S.mode === 'import' ? '<span class="fc cyan">Imported</span>' : '<span class="fc green">Live wallet</span>';
+  $('#foot').innerHTML = ['<span class="fc gold">#TangemBuild</span>', '<span class="fc cyan">Tangem Build · MCP Workshop</span>', '<span class="fc purple">Health · Tax · Rebalance · Guardian · Yield</span>', footMode, '<span class="fc green">No keys shared · approve on card</span>'].join('');
 }
 function updateMcpBtn() {
   const m = S.mcp; $('#mcpDot').className = 'dot ' + (m.status === 'connected' ? 'ok' : m.status === 'error' ? 'bad' : m.status === 'disconnected' ? '' : 'wait');
@@ -613,7 +917,7 @@ async function load() {
   }
   const syms = [...new Set(S.snap.assets.map((a) => a.symbol))];
   const pr = await api(`/api/prices?symbols=${syms.join(',')}`).catch(() => ({ prices: {}, source: 'unavailable' }));
-  S.prices = pr.prices; S.priceSource = pr.source;
+  S.prices = pr.prices; S.priceSource = pr.source; S.pricesAt = pr.at ? Date.parse(pr.at) : Date.now();
   enrich();
   await loadYields();
   renderAll();
@@ -624,7 +928,7 @@ async function setMode(m) {
   toast(m === 'demo' ? 'DEMO mode · sample wallet' : m === 'live' ? 'LIVE mode · reading your Tangem wallet' : 'Imported data');
   await load();
 }
-function setTab(t) { S.tab = t; $$('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t)); $$('.tab').forEach((s) => s.classList.toggle('on', s.id === 'tab-' + t)); if (t === 'console') { pollStatus().then(renderConsole); } if (t === 'agent') { AG.unseen = 0; agentPoll(); } history.replaceState(null, '', `#${t}`); }
+function setTab(t) { S.tab = t; $$('#tabs button').forEach((b) => { const on = b.dataset.tab === t; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); }); $$('.tab').forEach((s) => s.classList.toggle('on', s.id === 'tab-' + t)); if (t === 'console') { pollStatus().then(renderConsole); } if (t === 'agent') { AG.unseen = 0; agentPoll(); } history.replaceState(null, '', `#${t}`); }
 
 $$('#tabs button').forEach((b) => (b.onclick = () => setTab(b.dataset.tab)));
 $$('#modeToggle button').forEach((b) => (b.onclick = () => setMode(b.dataset.mode)));
@@ -632,8 +936,9 @@ $('#mcpBtn').onclick = () => (S.mcp.status === 'connected' ? setTab('console') :
 $('#refreshBtn').onclick = () => load().then(() => toast('Refreshed'));
 $('#enterBtn').onclick = () => $('#splash').classList.add('go');
 try { $('#clockZone').textContent = new Intl.DateTimeFormat('en-GB', { timeZoneName: 'short' }).formatToParts(new Date()).find((p) => p.type === 'timeZoneName')?.value || 'Local'; } catch {}
-setInterval(() => { $('#clock').textContent = new Date().toLocaleTimeString('en-GB'); }, 1000);
+setInterval(() => { $('#clock').textContent = new Date().toLocaleTimeString('en-GB'); paintPriceAge(); }, 1000);
 setInterval(() => { if (S.mcp.status !== 'connected' && S.mcp.status !== 'disconnected') pollStatus(); }, 4000);
+setInterval(() => { refreshPrices().catch(() => {}); }, 60_000);
 
 // boot
 const qs = new URLSearchParams(location.search);
