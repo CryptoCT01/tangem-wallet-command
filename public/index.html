@@ -46,8 +46,15 @@
   <div class="hstat ch" id="hstat7"><div class="hs-l">7d</div><div class="hs-row"><div class="hs-v" id="hs7">—</div><span class="hs-spark" id="hsSpark7"></span></div></div>
   <div class="hstat health" id="hstatHealth"><div class="hs-l">Health</div><div class="hs-v cyan" id="hsHealth">—</div></div>
   <div class="spacer"></div>
-  <button class="btn mcp-btn" id="mcpBtn"><span class="dot" id="mcpDot"></span><span id="mcpLabel">MCP offline</span></button>
-  <button class="btn" id="refreshBtn" title="Refresh">Refresh</button>
+  <button type="button" class="btn mcp-btn is-off" id="mcpBtn" title="Connect the Tangem MCP">
+    <span class="dot" id="mcpDot"></span>
+    <svg class="bic" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M6.2 4.2 4.4 6a3 3 0 0 0 4.2 4.2l.6-.6M9.8 11.8 11.6 10a3 3 0 0 0-4.2-4.2l-.6.6"/><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="m6.8 9.2 2.4-2.4"/></svg>
+    <span id="mcpLabel">Connect MCP</span>
+  </button>
+  <button type="button" class="btn btn-refresh" id="refreshBtn" title="Refresh balances and prices">
+    <svg class="bic" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M13 8A5 5 0 1 1 8 3"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 1.6 10 3.4 8 5.2"/></svg>
+    Refresh
+  </button>
   <div class="clock-box"><div class="t" id="clock">--:--:--</div><div class="z" id="clockZone">Local</div></div>
 </header>
 
@@ -60,7 +67,7 @@
   <button type="button" role="tab" data-tab="guardian" aria-selected="false"><span class="tn">04</span><svg class="tic" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1.5 13 3.2v4.4c0 3.2-2.1 5.2-5 6.4-2.9-1.2-5-3.2-5-6.4V3.2z"/></svg><span class="tl">Guardian</span><span class="badge" id="alertBadge"></span></button>
   <button type="button" role="tab" data-tab="yield" aria-selected="false"><span class="tn">05</span><svg class="tic" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M3 12.5 7 7l2.2 2.5L13 3.5"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M9.5 3.5H13V7"/></svg><span class="tl">Yield finder</span></button>
   <button type="button" role="tab" data-tab="agent" class="agent-tab" aria-selected="false"><span class="tn">06</span><svg class="tic" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1.4 8.9 6.1 13.6 7 8.9 7.9 8 12.6 7.1 7.9 2.4 7 7.1 6.1z"/></svg><span class="tl">AI agent</span><span class="badge cyanb" id="agentBadge"></span></button>
-  <button type="button" role="tab" data-tab="console" class="ghost" aria-selected="false"><span class="tn">⚙</span><span class="tl">MCP console</span></button>
+  <button type="button" role="tab" data-tab="console" class="ghost console-tab" aria-selected="false"><span class="tn">⚙</span><svg class="tic" viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M3 4.5 6.2 8 3 11.5M8 12.2h5"/></svg><span class="tl">MCP console</span></button>
 </nav>
 
 <main id="main">

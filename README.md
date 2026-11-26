@@ -184,6 +184,8 @@ Community project, not affiliated with or endorsed by Tangem. Not financial or t
 
 ## Changelog
 
+**26 Nov 2026 (afternoon).** Activity summary boxes (Received / Sent / Swapped / Fees) now match the header stats: accent rail, tint, icon and colour-coded values. All page cards have stronger borders and tinted headers. Connect MCP, Refresh and MCP console are styled icon buttons. A real Live session turns Connect MCP into a glowing green **Wallet connected · HOT** pill (plus a green accent on the LIVE toggle), driven only by `/api/live/status`.
+
 **26 Nov 2026.** Visual pass for the workshop: stronger colour-coded header stats (with 7-day CoinGecko sparklines), status and footer pills, brighter contrast, and tab buttons with number badges and a clear active state. Ticker prices refresh every 60 seconds; CoinGecko is backed by Binance’s public 24h ticker. Info “i” buttons and clickable agent report history from the previous pass stay in place. See `HANDOVER.md` if you are picking the project up cold.
 
 ## License

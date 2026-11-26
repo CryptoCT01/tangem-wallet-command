@@ -138,6 +138,7 @@ No key → the Agent tab produces a labelled **SAMPLE** report from local data. 
 - [ ] Agent: Scan now returns a report (real model or labelled SAMPLE). History rows are clickable.
 - [ ] Info “i” buttons open and close with Esc.
 - [ ] Live: `TANGEM_CLIENT_METADATA_URL` is set; Connect opens the QR page. If it does not, stay on Demo and use Import JSON rather than debugging in front of an audience.
+- [ ] After a real Live connect, the header control should read **Wallet connected · HOT** (glowing green, pulsing dot) and the LIVE toggle should pick up a green accent. That state is driven only by `GET /api/live/status` — never force it in the UI. Amber “Scan QR…” / “Connecting…” means the QR flow is in progress; red means an error. Demo mode never shows HOT.
 - [ ] Do not commit, push, or paste `.env`, tokens, logs, or `tangem-map.json` with real data.
 - [ ] Refresh (or reload) if prices look stale; the ticker also polls every 60 seconds.
 

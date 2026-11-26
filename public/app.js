@@ -446,6 +446,20 @@ function renderHealth() {
 
 // ── TAB 2: ACTIVITY & TAX ───────────────────────────────────────────────────
 function txValue(t) { if (t.valueUsd !== undefined && t.valueUsd !== null) return { v: t.valueUsd, est: false }; const p = S.prices[t.asset]?.price; return p && t.amount ? { v: t.amount * p, est: true } : { v: undefined, est: false }; }
+function feeUsd(t) {
+  if (t.feeUsd != null && isFinite(t.feeUsd)) return +t.feeUsd;
+  if (!t.fee) return 0;
+  const native = { Ethereum: 'ETH', Bitcoin: 'BTC', Solana: 'SOL', Tron: 'TRX', Arbitrum: 'ETH', Polygon: 'POL', 'BNB Chain': 'BNB', 'BNB Smart Chain': 'BNB', Optimism: 'ETH', Base: 'ETH', Avalanche: 'AVAX' }[t.chain] || t.asset;
+  const p = S.prices[native]?.price ?? S.prices[t.asset]?.price;
+  return p ? t.fee * p : 0;
+}
+const STAT_IC = {
+  in: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 3v10M4.5 9.5 8 13l3.5-3.5"/></svg>',
+  out: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 13V3M4.5 6.5 8 3l3.5 3.5"/></svg>',
+  swap: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M3 5h8M11 5 9 3M11 5 9 7M13 11H5M5 11l2-2M5 11l2 2"/></svg>',
+  fee: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M8 2.5v11M5.5 5.2c0-1.2 1.1-2 2.5-2s2.5.8 2.5 2-1 1.7-2.5 2.2-2.5 1-2.5 2.2 1.1 2 2.5 2 2.5-.8 2.5-2"/></svg>',
+};
+
 function filteredActivity() {
   const f = S.actFilter, now = Date.now(), days = { '7d': 7, '30d': 30, '90d': 90 }[f.range];
   return (S.snap?.activity || []).filter((t) => (f.type === 'all' || t.type === f.type) && (f.chain === 'all' || t.chain === f.chain) && (f.asset === 'all' || t.asset === f.asset || t.toAsset === f.asset) && (!days || now - new Date(t.time) < days * 864e5) && (!f.q || JSON.stringify(t).toLowerCase().includes(f.q.toLowerCase())));
@@ -460,8 +474,13 @@ function renderActivity() {
   const anyEst = rows.some((t) => txValue(t).est);
   el.innerHTML = `
   ${tabIntro('activity', 'Activity & tax', 'Sends, receives and swaps with fiat values. Export a CSV when you are ready — this is not tax advice.')}
-  <div class="grid g-3" style="grid-template-columns:repeat(4,1fr)">
-    ${[['Received', sum('receive'), 'up'], ['Sent', sum('send'), 'down'], ['Swapped', sum('swap'), 'cyan'], ['Transactions', rows.length, 'gold']].map(([l, v, c]) => `<div class="panel"><div class="pb" style="padding-top:12px"><div class="m-l">${l}</div><div class="big-num ${c}">${l === 'Transactions' ? v : usd(v, 0)}</div><div class="note">${l === 'Transactions' ? `${rows.filter((t) => t.type === 'swap').length} swaps · ${chains.length} networks` : 'fiat value at time of tx'}</div></div></div>`).join('')}
+  <div class="grid g-3 stat-row" style="grid-template-columns:repeat(4,1fr)">
+    ${[
+      { k: 'in', l: 'Received', v: usd(sum('receive'), 0), n: 'fiat value at time of tx' },
+      { k: 'out', l: 'Sent', v: usd(sum('send'), 0), n: 'fiat value at time of tx' },
+      { k: 'swap', l: 'Swapped', v: usd(sum('swap'), 0), n: `${rows.filter((t) => t.type === 'swap').length} swaps · ${chains.length} networks` },
+      { k: 'fee', l: 'Fees', v: usd(rows.reduce((s, t) => s + feeUsd(t), 0), 2), n: `${rows.length} transactions in this view` },
+    ].map((c) => `<div class="stat-card ${c.k}"><div class="stat-ic">${STAT_IC[c.k]}</div><div class="stat-body"><div class="m-l">${c.l}</div><div class="big-num">${c.v}</div><div class="note">${c.n}</div></div></div>`).join('')}
   </div>
   <div class="grid g-21">
   ${panel({ cls: 'gold', dot: 'g', title: 'Transaction history', info: 'tx-history', sub: 'sends · receives · swaps with fiat values', right: `${sampleChip()}<button class="btn sm gold" id="csvBtn">⇩ Export CSV</button>`, body: `
@@ -850,6 +869,7 @@ function toneStat(el, up, down, mode) {
 }
 function renderShell() {
   $('#modeToggle').querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.mode === (S.mode === 'import' ? 'live' : S.mode)));
+  updateMcpBtn();
   if (S.assets.length) countUp($('#hsTotal'), S.total, (v) => usd(v, 0));
   else { $('#hsTotal').textContent = '—'; countUpPrev.hsTotal = undefined; }
   $('#hs24').innerHTML = S.assets.length ? `<span class="${cls(S.ch24)}">${pct(S.ch24)}</span>` : '—';
@@ -899,10 +919,35 @@ function renderShell() {
   $('#foot').innerHTML = ['<span class="fc gold">#TangemBuild</span>', '<span class="fc cyan">Tangem Build · MCP Workshop</span>', '<span class="fc purple">Health · Tax · Rebalance · Guardian · Yield</span>', footMode, '<span class="fc green">No keys shared · approve on card</span>'].join('');
 }
 function updateMcpBtn() {
-  const m = S.mcp; $('#mcpDot').className = 'dot ' + (m.status === 'connected' ? 'ok' : m.status === 'error' ? 'bad' : m.status === 'disconnected' ? '' : 'wait');
-  $('#mcpLabel').textContent = m.status === 'connected' ? `MCP · ${m.tools?.length || 0} tools` : m.status === 'disconnected' ? 'Connect MCP' : m.status === 'awaiting-auth' ? 'Scan QR…' : `MCP ${m.status}`;
+  const m = S.mcp || {};
+  const st = m.status || 'disconnected';
+  const btn = $('#mcpBtn');
+  const liveBtn = $('#modeToggle')?.querySelector('[data-mode="live"]');
+  if (btn) btn.classList.remove('is-hot', 'is-wait', 'is-err', 'is-off');
+  $('#modeToggle')?.classList.toggle('mcp-hot', st === 'connected');
+  if (liveBtn) liveBtn.classList.toggle('hot', st === 'connected');
+  if (st === 'connected') {
+    if (btn) { btn.classList.add('is-hot'); btn.title = `Wallet connected · ${m.tools?.length || 0} MCP tools`; }
+    if ($('#mcpDot')) $('#mcpDot').className = 'dot ok';
+    if ($('#mcpLabel')) $('#mcpLabel').textContent = 'Wallet connected · HOT';
+  } else if (st === 'awaiting-auth' || st === 'connecting' || st === 'authorizing') {
+    if (btn) { btn.classList.add('is-wait'); btn.title = 'Waiting for the Tangem app'; }
+    if ($('#mcpDot')) $('#mcpDot').className = 'dot wait';
+    if ($('#mcpLabel')) $('#mcpLabel').textContent = st === 'awaiting-auth' ? 'Scan QR…' : 'Connecting…';
+  } else if (st === 'error') {
+    if (btn) { btn.classList.add('is-err'); btn.title = m.error || 'MCP error'; }
+    if ($('#mcpDot')) $('#mcpDot').className = 'dot bad';
+    if ($('#mcpLabel')) $('#mcpLabel').textContent = 'MCP error';
+  } else {
+    if (btn) { btn.classList.add('is-off'); btn.title = 'Connect the Tangem MCP'; }
+    if ($('#mcpDot')) $('#mcpDot').className = 'dot';
+    if ($('#mcpLabel')) $('#mcpLabel').textContent = 'Connect MCP';
+  }
 }
+
 async function pollStatus() { try { const s = await api('/api/live/status'); S.mcp = s; S.mcpRoles = s.roles; S.mcpMap = s.map; updateMcpBtn(); } catch {} }
+window.pollStatus = pollStatus;
+window.updateMcpBtn = updateMcpBtn;
 
 function renderAll() { renderShell(); renderHealth(); renderActivity(); renderRebalance(); renderGuardian(); renderYield(); renderAgent(); if (S.tab === 'console') renderConsole(); pushAgentContext(); }
 function recompute() { enrich(); renderAll(); }
