@@ -4,6 +4,8 @@ Short brief for another agent (or a person) continuing this project, including a
 
 This file is generic: it names no people, no machines, no API keys, and no secrets.
 
+For the 28 November 2026 checkpoint (what already works after the workshop, including the first real Express ETH → BTC swap on 26 November, fees, known MCP quirks, and a 2027 competition head-start list), see **STATUS.md**.
+
 ## What it is
 
 A local Node server plus a vanilla HTML/CSS/JS frontend (no build step). Demo mode runs offline with a clearly labelled **sample wallet**. Live mode talks to `https://mcp.tangem.org/mcp` after the user signs in with the Tangem app (QR). An optional DeepSeek / OpenRouter agent can write a report from the same snapshot.
@@ -48,9 +50,11 @@ curl -sS http://127.0.0.1:8787/api/live/status
 ```
 Browser (public/index.html + app.js + styles.css)
     ⇄  JSON API on 127.0.0.1:8787   (server/index.js)
-            ├─ adapter.js        snapshot normalisation, tool roles
+            ├─ adapter.js        snapshot normalisation, tool roles, Express history
+            ├─ fees.js           public-RPC network gas + estimated provider spread
             ├─ mcp-client.js     MCP SDK, direct CIMD+PKCE transport (default) or mcp-remote
             ├─ tangem-oauth.js   CIMD client_id, PKCE, token store, authed fetch
+            ├─ tangem-actions.js prepare-swap / prepare-send / check-intent (writes only on confirm)
             ├─ agent.js          DeepSeek / OpenRouter / sample report, auto-report
             └─ market.js         CoinGecko prices (Binance public ticker fallback) + DeFiLlama yields
 ```
@@ -68,7 +72,9 @@ Browser (public/index.html + app.js + styles.css)
 | `public/styles.css` | Crossfire-inspired dark theme. Fonts: Inter + JetBrains Mono in `public/fonts/` |
 | `public/logo.svg` | Wordmark / favicon |
 | `server/index.js` | HTTP server, static files, all `/api/*` and `/oauth/*` routes |
-| `server/adapter.js` | **Tangem field mapping.** Discovers tools and normalises balances, activity, addresses into a `WalletSnapshot`. Aliases live here. |
+| `STATUS.md` | 28 Nov 2026 checkpoint: what works, quirks, 2027 ideas, how to run |
+| `server/adapter.js` | **Tangem field mapping.** Discovers tools and normalises balances, activity, addresses into a `WalletSnapshot`. Aliases live here. `get_tokens` has no amounts — `transactions__get_balances` supplies them. |
+| `server/fees.js` | Payin receipt gas (`gasUsed * effectiveGasPrice`) from public Ethereum RPCs, plus an estimated provider spread. Cache: `logs/fee-cache.json`. |
 | `server/mcp-client.js` | Connect / disconnect / call tools. Default transport is `direct`. |
 | `server/tangem-oauth.js` | CIMD + PKCE, token file `~/.tangem-dashboard/oauth-tokens.json` (0600) |
 | `server/market.js` | `/api/prices` (60s cache) and `/api/yields` |
@@ -151,9 +157,11 @@ No key → the Agent tab produces a labelled **SAMPLE** report from local data. 
 | Ticker stuck / “Offline fallback” | Check `/api/prices`. CoinGecko may be rate-limited; Binance is the automatic fallback. Click Refresh. |
 | Agent is SAMPLE though a key was added | Restart the server after editing `.env`. Check `hasKey` on `/api/agent/status`. Confirm `AGENT_PROVIDER` if both keys exist. |
 | Live connect 400 or no QR | CIMD URL not reachable, or document does not match `client_id`. See Live sign-in above. |
-| Connected but empty wallet | Tool mapping. Read `logs/tools.json` and adjust `server/adapter.js`. |
+| Connected but empty wallet | `get_tokens` has no amounts. Confirm the adapter is calling `transactions__get_balances`. Read `logs/tools.json` if a tool name has changed. |
+| Quote / Review fails with `expiredAt` null | Client skips outputSchema checks and quotes providers with `allSettled`. One bad provider must not fail the whole prepare. |
+| Fees card stays at $0 after a swap | History rows need a payin hash. `server/fees.js` fetches the public receipt and caches it. Restart so the new module is loaded, then refresh Activity. |
 | “does not support dynamic client registration” | You are on the `remote` (mcp-remote) transport. Use **Direct OAuth (CIMD + PKCE)**. |
-| Accidentally almost committed secrets | `.gitignore` already covers `.env`, `logs/`, `.tangem-local/`, `tangem-map.json`. Still run a privacy grep before any push (no names, paths, keys, emails, tokens). |
+| Accidentally almost committed secrets | `.gitignore` already covers `.env`, `logs/`, `.tangem-local/`, `tangem-map.json`, `tangem-live-shots/`, and `backups/`. Still run a privacy grep before any push (no names, addresses, intent ids, tx hashes, keys, emails, tokens). |
 
 ## Repo and Pages
 

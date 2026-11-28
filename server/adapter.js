@@ -14,6 +14,7 @@
 // ─────────────────────────────────────────────────────────────────────────────
 import fs from 'node:fs';
 import { callTool, tools as listTools } from './mcp-client.js';
+import { enrichActivityFees } from './fees.js';
 
 const MAP_FILE = 'tangem-map.json';
 export function loadMap() { try { return JSON.parse(fs.readFileSync(MAP_FILE, 'utf8')); } catch { return {}; } }
@@ -67,7 +68,7 @@ const A = {
   symbol: ['symbol', 'ticker', 'tokenSymbol', 'currencySymbol', 'coinSymbol', 'asset_symbol', 'code'],
   name: ['name', 'tokenName', 'currencyName', 'title'],
   amount: ['amount', 'balance', 'quantity', 'formattedBalance', 'balanceFormatted', 'uiAmount', 'value', 'qty'],
-  rawAmount: ['rawBalance', 'raw_amount', 'balanceRaw', 'amountRaw', 'units'],
+  rawAmount: ['rawAmount', 'rawBalance', 'raw_amount', 'balanceRaw', 'amountRaw', 'units'],
   decimals: ['decimals', 'decimal', 'precision'],
   chain: ['network', 'networkName', 'chain', 'chainName', 'blockchain', 'blockchainName', 'networkId', 'chainId'],
   contract: ['contractAddress', 'contract', 'tokenAddress', 'mint', 'address_contract'],
@@ -93,7 +94,164 @@ function pick(o, keys) {
   return undefined;
 }
 const num = (v) => { if (v === undefined || v === null || v === '') return undefined; const n = typeof v === 'number' ? v : parseFloat(String(v).replace(/[,\s$]/g, '')); return Number.isFinite(n) ? n : undefined; };
+// Convert a minor-unit integer string without first coercing it to Number (ETH wei exceeds 2^53).
+function fromRaw(raw, dec) {
+  if (raw == null || dec == null) return undefined;
+  const s = String(raw).trim();
+  const neg = s.startsWith('-');
+  const body = s.replace(/^-/, '');
+  const d = Number(dec);
+  if (!Number.isFinite(d) || d < 0) return undefined;
+  // Some Express providers return a dotted minor-unit string (e.g. "26376.072" sats).
+  if (/^\d+\.\d+$/.test(body)) {
+    const n = Number(body) / 10 ** d;
+    return Number.isFinite(n) ? (neg ? -n : n) : undefined;
+  }
+  if (!/^\d+$/.test(body)) return undefined;
+  const pad = (body.replace(/^0+/, '') || '0').padStart(d + 1, '0');
+  return (neg ? -1 : 1) * Number(d ? `${pad.slice(0, pad.length - d)}.${pad.slice(pad.length - d)}` : pad);
+}
 const titleChain = (c) => { if (c === undefined) return 'Unknown'; const s = String(c); const m = { eth: 'Ethereum', ethereum: 'Ethereum', btc: 'Bitcoin', bitcoin: 'Bitcoin', sol: 'Solana', solana: 'Solana', tron: 'Tron', trx: 'Tron', polygon: 'Polygon', matic: 'Polygon', arbitrum: 'Arbitrum', 'arbitrum-one': 'Arbitrum', bsc: 'BNB Chain', binance: 'BNB Chain', 'binance-smart-chain': 'BNB Chain', base: 'Base', optimism: 'Optimism', ton: 'TON', avalanche: 'Avalanche', '1': 'Ethereum', '137': 'Polygon', '42161': 'Arbitrum', '56': 'BNB Chain', '8453': 'Base', '10': 'Optimism' }; return m[s.toLowerCase()] || s.charAt(0).toUpperCase() + s.slice(1); };
+
+
+const NATIVE_BY_NET = {
+  ethereum: { symbol: 'ETH', decimals: 18 }, eth: { symbol: 'ETH', decimals: 18 },
+  bitcoin: { symbol: 'BTC', decimals: 8 }, btc: { symbol: 'BTC', decimals: 8 },
+  solana: { symbol: 'SOL', decimals: 9 }, sol: { symbol: 'SOL', decimals: 9 },
+  polygon: { symbol: 'POL', decimals: 18 }, matic: { symbol: 'POL', decimals: 18 },
+  'arbitrum-one': { symbol: 'ETH', decimals: 18 }, arbitrum: { symbol: 'ETH', decimals: 18 },
+  base: { symbol: 'ETH', decimals: 18 }, optimism: { symbol: 'ETH', decimals: 18 },
+  bsc: { symbol: 'BNB', decimals: 18 }, 'bnb chain': { symbol: 'BNB', decimals: 18 },
+  avalanche: { symbol: 'AVAX', decimals: 18 },
+};
+
+const EXPLORER_TX = {
+  ethereum: (h) => `https://etherscan.io/tx/${encodeURIComponent(h)}`,
+  eth: (h) => `https://etherscan.io/tx/${encodeURIComponent(h)}`,
+  bitcoin: (h) => `https://mempool.space/tx/${encodeURIComponent(h)}`,
+  btc: (h) => `https://mempool.space/tx/${encodeURIComponent(h)}`,
+  solana: (h) => `https://solscan.io/tx/${encodeURIComponent(h)}`,
+  sol: (h) => `https://solscan.io/tx/${encodeURIComponent(h)}`,
+  polygon: (h) => `https://polygonscan.com/tx/${encodeURIComponent(h)}`,
+  'arbitrum-one': (h) => `https://arbiscan.io/tx/${encodeURIComponent(h)}`,
+  arbitrum: (h) => `https://arbiscan.io/tx/${encodeURIComponent(h)}`,
+  base: (h) => `https://basescan.org/tx/${encodeURIComponent(h)}`,
+  optimism: (h) => `https://optimistic.etherscan.io/tx/${encodeURIComponent(h)}`,
+  bsc: (h) => `https://bscscan.com/tx/${encodeURIComponent(h)}`,
+  avalanche: (h) => `https://snowtrace.io/tx/${encodeURIComponent(h)}`,
+};
+
+const EXPLORER_LABEL = {
+  ethereum: 'Etherscan', eth: 'Etherscan',
+  bitcoin: 'mempool.space', btc: 'mempool.space',
+  solana: 'Solscan', sol: 'Solscan',
+  polygon: 'Polygonscan',
+  'arbitrum-one': 'Arbiscan', arbitrum: 'Arbiscan',
+  base: 'Basescan', optimism: 'Optimism Etherscan',
+  bsc: 'BscScan', avalanche: 'Snowtrace',
+};
+
+function normContract(c) {
+  if (c == null || c === '' || c === '0' || /^0x0+$/i.test(String(c))) return '0';
+  return String(c).toLowerCase();
+}
+
+function explorerFor(network, hash) {
+  if (!hash) return null;
+  const key = String(network || '').trim().toLowerCase().replace(/\s+/g, '-');
+  const fn = EXPLORER_TX[key];
+  return fn ? fn(String(hash)) : null;
+}
+
+function explorerLabel(network) {
+  const key = String(network || '').trim().toLowerCase().replace(/\s+/g, '-');
+  return EXPLORER_LABEL[key] || 'block explorer';
+}
+
+function buildAssetIndex(catalogue = {}) {
+  const index = new Map();
+  const add = (network, contract, symbol, decimals) => {
+    if (!network || !symbol) return;
+    const net = String(network).toLowerCase();
+    const rec = { symbol: String(symbol).toUpperCase(), decimals: decimals == null ? undefined : Number(decimals), network: net };
+    const c = normContract(contract);
+    if (!index.has(`${net}:${c}`)) index.set(`${net}:${c}`, rec);
+  };
+  const take = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const t of list) {
+      add(t.networkId || t.network || t.chain, t.contractAddress ?? t.contract ?? t.tokenAddress, t.symbol, t.decimals);
+    }
+  };
+  take(catalogue.tokens);
+  take(catalogue.expressAssets);
+  take(catalogue.assets);
+  for (const [net, rec] of Object.entries(NATIVE_BY_NET)) {
+    add(net, '0', rec.symbol, rec.decimals);
+  }
+  return index;
+}
+
+function resolveAsset(index, network, contract, decimals) {
+  const net = String(network || '').toLowerCase();
+  const c = normContract(contract);
+  const hit = (index && (index.get(`${net}:${c}`) || (c === '0' ? index.get(`${net}:0`) : null))) || null;
+  const fallback = NATIVE_BY_NET[net];
+  return {
+    symbol: hit?.symbol || (c === '0' && fallback ? fallback.symbol : '?'),
+    decimals: decimals != null && decimals !== '' ? Number(decimals) : (hit?.decimals ?? fallback?.decimals),
+    network: net,
+  };
+}
+
+function isExpressExchange(o) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
+  const fromNet = o.fromNetwork || o.from?.network;
+  const toNet = o.toNetwork || o.to?.network;
+  if (!fromNet || !toNet) return false;
+  const hasAmt = o.fromAmount != null || o.toAmount != null || o.toActualAmount != null;
+  if (!hasAmt) return false;
+  return !!(o.status || o.payinHash || o.payoutHash || o.txId || String(o.type || '').toLowerCase() === 'exchange');
+}
+
+function normaliseExpressRow(o, index) {
+  const fromNet = o.fromNetwork || o.from?.network;
+  const toNet = o.toNetwork || o.to?.network;
+  const from = resolveAsset(index, fromNet, o.fromContractAddress ?? o.from?.contractAddress, o.fromDecimals ?? o.from?.decimals);
+  const to = resolveAsset(index, toNet, o.toContractAddress ?? o.to?.contractAddress, o.toDecimals ?? o.to?.decimals);
+  const fromAmt = fromRaw(o.fromAmount, from.decimals);
+  const toAmt = fromRaw(o.toActualAmount ?? o.toAmount, to.decimals);
+  const payinHash = o.payinHash || null;
+  const payoutHash = o.payoutHash || null;
+  const hash = payoutHash || payinHash || null;
+  const payinExplorerUrl = explorerFor(fromNet, payinHash);
+  const payoutExplorerUrl = explorerFor(toNet, payoutHash);
+  const status = String(o.status || 'unknown');
+  return {
+    id: String(hash || o.txId || o.externalTxId || `express-${o.updatedAt || o.createdAt || ''}`),
+    hash: hash || undefined,
+    payinHash,
+    payoutHash,
+    payinExplorerUrl,
+    payoutExplorerUrl,
+    explorerUrl: payoutExplorerUrl || payinExplorerUrl || o.externalTxUrl || undefined,
+    externalTxUrl: o.externalTxUrl || undefined,
+    time: toIso(o.updatedAt || o.createdAt),
+    type: 'swap',
+    chain: `${titleChain(fromNet)} → ${titleChain(toNet)}`,
+    fromChain: titleChain(fromNet),
+    toChain: titleChain(toNet),
+    asset: from.symbol,
+    amount: fromAmt !== undefined ? Math.abs(fromAmt) : undefined,
+    toAsset: to.symbol,
+    toAmount: toAmt !== undefined ? Math.abs(toAmt) : undefined,
+    valueUsd: num(o.valueUsd),
+    provider: o.provider || undefined,
+    counterparty: o.provider || undefined,
+    fee: num(o.fee),
+    status,
+  };
+}
 function toIso(v) {
   if (v === undefined) return undefined;
   if (typeof v === 'number' || /^\d+$/.test(String(v))) { const n = Number(v); return new Date(n < 1e12 ? n * 1000 : n).toISOString(); }
@@ -115,8 +273,8 @@ export function normaliseAssets(data) {
   walk(data, (o, ctx) => {
     const symbol = pick(o, A.symbol);
     let amount = num(pick(o, A.amount));
-    const raw = num(pick(o, A.rawAmount)); const dec = num(pick(o, A.decimals));
-    if (amount === undefined && raw !== undefined && dec !== undefined) amount = raw / 10 ** dec;
+    const raw = pick(o, A.rawAmount); const dec = pick(o, A.decimals);
+    if (amount === undefined) amount = fromRaw(raw, dec);
     if (!symbol || amount === undefined || typeof symbol !== 'string' || symbol.length > 24) return;
     const fiat = num(pick(o, A.fiat)); const price = num(pick(o, A.price));
     out.push({
@@ -142,9 +300,15 @@ function txType(o, amount) {
   return 'other';
 }
 
-export function normaliseActivity(data) {
+export function normaliseActivity(data, catalogue = {}) {
+  const index = buildAssetIndex(catalogue);
   const out = [];
   walk(data, (o, ctx) => {
+    if (isExpressExchange(o)) {
+      const row = normaliseExpressRow(o, index);
+      if (row) out.push(row);
+      return;
+    }
     const hash = pick(o, A.hash); const time = toIso(pick(o, A.time));
     if (!hash && !time) return;
     const amountRaw = num(pick(o, A.amount));
@@ -166,7 +330,16 @@ export function normaliseActivity(data) {
 
 export function normaliseAddresses(data) {
   const out = [];
-  walk(data, (o, ctx) => { const a = pick(o, A.address) ?? ctx.address; const ch = pick(o, A.chain) ?? ctx.chain; if (typeof a === 'string' && a.length > 20 && ch !== undefined) out.push({ chain: titleChain(ch), address: a }); });
+  walk(data, (o, ctx) => {
+    const ch = pick(o, A.chain) ?? ctx.chain;
+    const many = Array.isArray(o.addresses) ? o.addresses : [];
+    const one = pick(o, A.address) ?? ctx.address;
+    const list = many.length ? many : (one ? [one] : []);
+    for (const item of list) {
+      const a = typeof item === 'string' ? item : pick(item, A.address);
+      if (typeof a === 'string' && a.length > 20 && ch !== undefined) out.push({ chain: titleChain(ch), address: a });
+    }
+  });
   const seen = new Set();
   return out.filter((x) => (seen.has(x.chain + x.address) ? false : seen.add(x.chain + x.address)));
 }
@@ -185,6 +358,72 @@ function defaultArgs(toolName, override = {}) {
   return args;
 }
 
+function tokenAddrs(t) {
+  const raw = t.addresses ?? t.address ?? t.walletAddress;
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  return list.map((a) => (typeof a === 'string' ? a : a?.address || a?.walletAddress)).filter((a) => typeof a === 'string' && a.length > 8);
+}
+
+// wallets__get_tokens is a catalogue (symbol, network, decimals, addresses) with no amounts.
+// transactions__get_balances is the read tool that returns rawAmount per network + address.
+async function attachOnChainBalances(data, errors) {
+  const tokens = data?.tokens;
+  if (!Array.isArray(tokens) || !listTools().some((t) => t.name === 'transactions__get_balances')) return data;
+  const missing = tokens.filter((t) => pick(t, A.amount) === undefined && pick(t, A.rawAmount) === undefined);
+  if (!missing.length) return data;
+  await Promise.all(missing.map(async (t) => {
+    const addrs = tokenAddrs(t);
+    if (!t.networkId || !addrs.length) return;
+    const contract = t.contractAddress || t.contract || null;
+    let total = 0n, dec = t.decimals, ok = false;
+    for (const walletAddress of addrs) {
+      try {
+        const res = await callTool('transactions__get_balances', {
+          request: { networkId: t.networkId, walletAddress, tokens: contract ? [{ contractAddress: contract, decimals: t.decimals }] : [] },
+        });
+        if (res.isError) throw new Error(JSON.stringify(res.content).slice(0, 200));
+        const parsed = parseResult(res);
+        if (parsed?.status !== 'OK' || !Array.isArray(parsed.balances)) {
+          // Some networks (often UTXO) are listed by get_tokens but not readable here.
+          if (parsed?.status && parsed.status !== 'OK') continue;
+          errors.push(`balances (transactions__get_balances ${t.networkId}): ${parsed?.status || 'no balances'}`);
+          continue;
+        }
+        const entry = contract
+          ? parsed.balances.find((b) => String(b.contractAddress || '').toLowerCase() === String(contract).toLowerCase())
+          : parsed.balances[0];
+        if (entry?.rawAmount != null) {
+          total += BigInt(String(entry.rawAmount));
+          if (entry.decimals != null) dec = entry.decimals;
+          ok = true;
+        }
+      } catch (e) {
+        const msg = String(e.message || '');
+        if (/supported|UNAVAILABLE|not supported|RATE_LIMITED/i.test(msg)) continue;
+        errors.push(`balances (transactions__get_balances ${t.networkId}): ${msg}`);
+      }
+    }
+    if (ok) {
+      t.rawAmount = total.toString();
+      t.decimals = dec;
+      t.amount = fromRaw(t.rawAmount, dec);
+    }
+  }));
+  return data;
+}
+
+async function loadExpressAssets() {
+  if (!listTools().some((t) => t.name === 'express__assets')) return [];
+  try {
+    const res = await callTool('express__assets', defaultArgs('express__assets'));
+    if (res.isError) return [];
+    const parsed = parseResult(res);
+    return parsed?.assets || parsed?.items || (Array.isArray(parsed) ? parsed : []);
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchSnapshot() {
   const roles = discover();
   const map = loadMap();
@@ -197,15 +436,23 @@ export async function fetchSnapshot() {
       if (res.isError) throw new Error(JSON.stringify(res.content).slice(0, 300));
       raw[role] = parseResult(res);
       return raw[role];
-    } catch (e) { errors.push(`${role} (${roles[role]}): ${e.message}`); return undefined; }
+    } catch (e) {
+      // No Tangem Pay card is expected for a workshop wallet — don't fail the snapshot banner.
+      if (role === 'pay' && /NO_PAY_ACCOUNT/.test(String(e.message))) return undefined;
+      errors.push(`${role} (${roles[role]}): ${e.message}`); return undefined;
+    }
   }
-  const [bal, act, addr, pay] = await Promise.all([run('balances'), run('activity'), run('addresses'), run('pay')]);
+  let [bal, act, addr, pay, expressAssets] = await Promise.all([
+    run('balances'), run('activity'), run('addresses'), run('pay'), loadExpressAssets(),
+  ]);
+  if (bal) bal = await attachOnChainBalances(bal, errors);
   const assets = bal ? normaliseAssets(bal) : [];
+  const catalogue = { tokens: bal?.tokens, expressAssets };
   return {
     source: 'live', sample: false,
     wallet: { name: raw.balances?.walletName ?? raw.balances?.wallet?.name ?? 'Tangem Wallet (live)', id: raw.balances?.walletId ?? 'live' },
     fetchedAt: new Date().toISOString(),
-    assets, activity: act ? normaliseActivity(act) : [], addresses: addr ? normaliseAddresses(addr) : normaliseAddresses(bal || {}),
+    assets, activity: act ? await enrichActivityFees(normaliseActivity(act, catalogue)) : [], addresses: addr ? normaliseAddresses(addr) : normaliseAddresses(bal || {}),
     pay: pay ? { balanceUsd: num(pick(pay, ['balance', 'available', 'amount', 'balanceUsd'])), transactions: normaliseActivity(pay).slice(0, 10) } : null,
     roles, errors, notes: errors.length ? ['Some MCP calls failed — see MCP console'] : [],
   };

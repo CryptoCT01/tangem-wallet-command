@@ -18,6 +18,7 @@
 // No keys, tokens or secrets are stored in this repository.
 // ─────────────────────────────────────────────────────────────────────────────
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import * as oauth from './tangem-oauth.js';
@@ -125,6 +126,22 @@ export async function finishDirectAuth(code, st) {
 }
 export function authFailed(msg) { state.status = 'error'; state.error = `Authorisation failed: ${msg}`; log(state.error); }
 
+// Resume a previous direct session from ~/.tangem-dashboard tokens. Never starts a new QR / OAuth.
+export async function reconnectFromStore(port = 8787) {
+  if (isConnected()) return getStatus();
+  const tok = await oauth.getAccessToken(MCP_URL);
+  if (!tok) return getStatus();
+  Object.assign(state, { status: 'connecting', transport: 'direct', authUrl: null, error: null, errorCode: null });
+  try {
+    await connectWithToken();
+    return getStatus();
+  } catch (e) {
+    log(`Stored token did not reconnect (${e.message}) — use Connect in the header`);
+    Object.assign(state, { status: 'disconnected', error: null, errorCode: null, tools: [], connectedAt: null });
+    return getStatus();
+  }
+}
+
 export async function connect(kind = 'direct', port = 8787) {
   if (state.status === 'connected') return getStatus();
   if (state.status === 'connecting' || state.status === 'awaiting-auth') { try { await client?.close(); } catch {} client = null; }
@@ -145,14 +162,54 @@ export async function disconnect() {
 export function isConnected() { return state.status === 'connected' && !!client; }
 export function tools() { return state.tools; }
 
+function dumpToolLog(name, payload) {
+  try {
+    fs.mkdirSync('logs', { recursive: true });
+    fs.writeFileSync(`logs/raw-${name}.json`, JSON.stringify(payload, null, 2));
+  } catch {}
+}
+
+function extractToolPayload(err) {
+  const data = err?.data;
+  if (!data || typeof data !== 'object') return null;
+  return data.result || data.structuredContent || data;
+}
+
 export async function callTool(name, args = {}) {
   if (!isConnected()) throw new Error('Tangem MCP is not connected');
   log(`→ ${name} ${JSON.stringify(args).slice(0, 200)}`);
-  const res = await client.callTool({ name, arguments: args }, undefined, { timeout: 60_000 });
+  // Use client.request + CallToolResultSchema so we do not run Client.callTool's
+  // post-hoc outputSchema check. The installed SDK (1.32.2) throws -32602 when
+  // structuredContent has a null for a string field (e.g. quote.expiredAt).
+  // Tangem's server may also reject the same shape with -32603; we still log
+  // error.data so an intentId/deeplink is not discarded if the write already happened.
+  let res;
   try {
-    fs.mkdirSync('logs', { recursive: true });
-    fs.writeFileSync(`logs/raw-${name}.json`, JSON.stringify({ args, result: res }, null, 2));
-  } catch {}
+    res = await client.request(
+      { method: 'tools/call', params: { name, arguments: args } },
+      CallToolResultSchema,
+      { timeout: 60_000 },
+    );
+  } catch (e) {
+    const recovered = extractToolPayload(e);
+    dumpToolLog(name, {
+      args,
+      error: { message: e.message, code: e.code ?? null, data: e.data ?? null },
+      recovered,
+    });
+    log(`← ${name} ERROR ${e.message}`);
+    if (recovered && (recovered.intentId || recovered.deeplink || recovered.structuredContent?.intentId)) {
+      const sc = recovered.structuredContent || recovered;
+      return {
+        isError: false,
+        content: recovered.content || [{ type: 'text', text: JSON.stringify(sc) }],
+        structuredContent: sc,
+        _recoveredFromError: true,
+      };
+    }
+    throw e;
+  }
+  dumpToolLog(name, { args, result: res });
   log(`← ${name} ${res.isError ? 'ERROR' : 'ok'}`);
   return res;
 }

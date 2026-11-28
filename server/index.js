@@ -21,14 +21,16 @@ const { sampleSnapshot } = await import('./sample-data.js');
 const { getPrices, getYields } = await import('./market.js');
 const mcp = await import('./mcp-client.js');
 const adapter = await import('./adapter.js');
+const actions = await import('./tangem-actions.js');
 const agent = await import('./agent.js');
 const oauth = await import('./tangem-oauth.js');
+const fees = await import('./fees.js');
 
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '127.0.0.1'; // local only — wallet data never leaves your laptop
 const PUB = path.join(ROOT, 'public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.ico': 'image/x-icon' };
-const WRITE_TOOL = /swap|transfer|send|exchange|request|create|approve/i;
+const WRITE_TOOL = /intent_create|send_transaction/;
 
 function send(res, code, body, type = 'application/json') {
   res.writeHead(code, { 'content-type': type, 'cache-control': 'no-store' });
@@ -80,13 +82,51 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { result: r, parsed: adapter.parseResult(r) });
     }
     if (p === '/api/live/draft' && req.method === 'POST') { const b = await body(req); return send(res, 200, adapter.draftRequest(b.kind, b.values || {})); }
+    if (p === '/api/live/prepare-swap' && req.method === 'POST') {
+      if (!mcp.isConnected()) return send(res, 409, { ok: false, error: 'Tangem MCP not connected' });
+      try { return send(res, 200, await actions.prepareSwap(await body(req))); }
+      catch (e) { return send(res, 400, { ok: false, error: e.message, reason: e.message }); }
+    }
+    if (p === '/api/live/prepare-send' && req.method === 'POST') {
+      if (!mcp.isConnected()) return send(res, 409, { ok: false, error: 'Tangem MCP not connected' });
+      try { return send(res, 200, await actions.prepareSend(await body(req))); }
+      catch (e) { return send(res, 400, { ok: false, error: e.message, reason: e.message }); }
+    }
+    if (p === '/api/live/check-intent' && req.method === 'POST') {
+      if (!mcp.isConnected()) return send(res, 409, { ok: false, error: 'Tangem MCP not connected' });
+      const b = await body(req);
+      try { return send(res, 200, await actions.checkIntent(b.intentId, { kind: b.kind, network: b.network, toNetwork: b.toNetwork })); }
+      catch (e) { return send(res, 400, { ok: false, phase: 'error', label: 'Error', error: e.message, reason: e.message, message: e.message }); }
+    }
+    if (p === '/api/fees/lookup' && req.method === 'POST') {
+      try { return send(res, 200, await fees.lookupFee(await body(req))); }
+      catch (e) { return send(res, 400, { ok: false, error: e.message }); }
+    }
     if (p === '/api/live/request' && req.method === 'POST') {
       // Creates a swap/transfer REQUEST. The Tangem MCP cannot sign: the request
       // opens in the Tangem app where the user reviews and taps the card.
       const b = await body(req);
       if (!b.confirmed) return send(res, 400, { error: 'confirmed:true required' });
       if (!b.tool) return send(res, 400, { error: 'No swap/transfer tool mapped yet — see MCP console' });
-      const r = await mcp.callTool(b.tool, b.args || {});
+      if (!actions.WRITE_TOOLS.has(b.tool)) return send(res, 400, { error: `Refusing to call ${b.tool} as a request — not a swap/send intent tool` });
+      let r;
+      try {
+        r = await mcp.callTool(b.tool, b.args || {});
+      } catch (e) {
+        const recovered = e.data?.result || e.data?.structuredContent || e.data;
+        const parsed = recovered && typeof recovered === 'object'
+          ? (adapter.parseResult(recovered) || recovered.structuredContent || recovered)
+          : null;
+        if (parsed && (parsed.intentId || parsed.deeplink)) {
+          return send(res, 200, { result: { isError: false, _recoveredFromError: true }, parsed, warning: e.message });
+        }
+        return send(res, 400, { error: e.message, reason: e.message, code: e.code ?? null, parsed: parsed || undefined });
+      }
+      if (r.isError) {
+        const msg = actions.toolErrorMessage(r) || 'Tangem rejected the request';
+        const parsed = adapter.parseResult(r);
+        return send(res, 400, { error: msg, result: r, parsed });
+      }
       return send(res, 200, { result: r, parsed: adapter.parseResult(r) });
     }
     if (p === '/api/import' && req.method === 'POST') { lastImport = adapter.snapshotFromImport(await body(req)); return send(res, 200, strip(lastImport)); }
@@ -123,6 +163,7 @@ server.listen(PORT, HOST, () => {
   const ag = agent.status();
   console.log(`\n  ◆ Tangem Wallet Command running → ${u}\n    Agent: ${ag.hasKey ? ag.provider + ' · ' + ag.model : 'no API key → SAMPLE reports (see README)'}\n    DEMO mode works offline. Flip to LIVE in the header to connect the Tangem MCP.\n`);
   if (process.platform === 'darwin' && !process.env.NO_OPEN) exec(`open ${u}`);
+  mcp.reconnectFromStore(PORT).catch((e) => console.warn('[mcp] stored session not resumed:', e.message));
 });
 process.on('SIGINT', async () => { oauth.stopTunnel(); await mcp.disconnect().catch(() => {}); process.exit(0); });
 process.on('exit', () => oauth.stopTunnel());

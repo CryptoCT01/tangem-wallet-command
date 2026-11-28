@@ -7,7 +7,7 @@
 **An all-in-one Tangem wallet command centre built on the Tangem MCP.**
 Health · Activity & tax · Rebalance · Guardian · Yield · AI agent
 
-Built for the **Tangem Build MCP Workshop, Nov 2026**.
+Built for the **Tangem Build MCP Workshop, Nov 2026**. For the 28 November checkpoint and a head start on the 2027 competition, see [STATUS.md](STATUS.md).
 
 [![Node](https://img.shields.io/badge/node-%E2%89%A518.17-3dff9c?logo=node.js&logoColor=white)](https://nodejs.org)
 [![License: MIT](https://img.shields.io/badge/license-MIT-e8b84a.svg)](LICENSE)

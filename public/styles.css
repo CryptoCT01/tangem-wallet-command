@@ -470,3 +470,43 @@ pre.code{font-family:var(--mono);font-size:10.5px;line-height:1.5;background:rgb
 @media (prefers-reduced-motion:reduce){
   .mcp-btn.is-hot .dot,.mcp-btn.is-wait{animation:none}
 }
+
+/* ── intent status card (Check status) ─────────────────────────────────────── */
+.status-card{display:flex;gap:16px;align-items:flex-start;margin-top:12px;padding:14px 16px;border-radius:12px;border:1px solid var(--line);background:var(--surface)}
+.status-card.is-done{border-color:rgba(61,255,156,.5);background:rgba(61,255,156,.08)}
+.status-card.is-wait,.status-card.is-progress{border-color:rgba(240,160,48,.5);background:rgba(240,160,48,.08);color:var(--amber)}
+.status-card.is-error{border-color:rgba(255,93,108,.5);background:rgba(255,93,108,.08)}
+.status-mark{width:72px;height:72px;flex-shrink:0}
+.status-mark svg{width:100%;height:100%;display:block}
+.status-body{min-width:0;flex:1}
+.status-label{font-family:var(--display);font-size:22px;font-weight:700;letter-spacing:-.02em;line-height:1.15}
+.status-card.is-done .status-label{color:var(--green)}
+.status-card.is-wait .status-label,.status-card.is-progress .status-label{color:var(--amber)}
+.status-card.is-error .status-label{color:var(--red)}
+.status-msg{margin-top:6px;font-size:12px;color:var(--fg2);line-height:1.5}
+.status-hash{margin-top:8px;font-family:var(--mono);font-size:11px;word-break:break-all;color:var(--fg2)}
+.status-hash a{color:var(--cyan);text-decoration:none;border-bottom:1px solid rgba(62,232,240,.35)}
+.status-hash a:hover{border-bottom-color:var(--cyan)}
+.status-tick-circle,.status-cross-circle{fill:none;stroke:var(--green);stroke-width:3;stroke-dasharray:151;stroke-dashoffset:151;animation:statusDraw .45s var(--ease) forwards}
+.status-cross-circle{stroke:var(--red)}
+.status-tick-check{fill:none;stroke:var(--green);stroke-width:3.5;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:48;stroke-dashoffset:48;animation:statusDraw .35s var(--ease) .22s forwards}
+.status-cross-arm{fill:none;stroke:var(--red);stroke-width:3.5;stroke-linecap:round;stroke-dasharray:24;stroke-dashoffset:24;animation:statusDraw .3s var(--ease) .2s forwards}
+@keyframes statusDraw{to{stroke-dashoffset:0}}
+.status-card.is-wait .status-mark{animation:statusPulse 1.6s ease-in-out infinite}
+.status-wait-arc{transform-origin:26px 26px;animation:statusSpin 1.8s linear infinite}
+.status-card.is-progress .status-wait-arc{animation:statusSpin 1.2s linear infinite}
+@keyframes statusPulse{0%,100%{transform:scale(1);filter:drop-shadow(0 0 3px rgba(240,160,48,.35))}50%{transform:scale(1.07);filter:drop-shadow(0 0 12px rgba(240,160,48,.7))}}
+@keyframes statusSpin{to{transform:rotate(360deg)}}
+#reqStatusHint{margin-left:8px;font-size:11px}
+@media (prefers-reduced-motion:reduce){
+  .status-tick-circle,.status-tick-check,.status-cross-circle,.status-cross-arm{animation:none;stroke-dashoffset:0}
+  .status-card.is-wait .status-mark,.status-wait-arc,.status-card.is-progress .status-wait-arc{animation:none}
+}
+
+.chip.chip-done{display:inline-flex;align-items:center;gap:4px;font-weight:700}
+.chip-tick{width:11px;height:11px;flex-shrink:0}
+.chip-tick path{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.tx-links a{color:var(--cyan);text-decoration:none;border-bottom:1px solid rgba(62,232,240,.35)}
+.tx-links a:hover{border-bottom-color:var(--cyan)}
+.tbl-wrap td a{color:var(--cyan);text-decoration:none;border-bottom:1px solid rgba(62,232,240,.35)}
+.tbl-wrap td a:hover{border-bottom-color:var(--cyan)}

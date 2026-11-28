@@ -7,7 +7,7 @@ const api = async (p, opt = {}) => { const r = await fetch(p, { ...opt, headers:
 const usd = (v, d) => v === undefined || v === null || !isFinite(v) ? '—' : (Math.abs(v) >= 1e9 ? '$' + (v / 1e9).toFixed(2) + 'B' : Math.abs(v) >= 1e6 ? '$' + (v / 1e6).toFixed(2) + 'M' : '$' + Number(v).toLocaleString('en-GB', { minimumFractionDigits: d ?? (Math.abs(v) < 1 && v !== 0 ? 4 : 2), maximumFractionDigits: d ?? (Math.abs(v) < 1 && v !== 0 ? 4 : 2) }));
 const pct = (v, sign = true) => v === undefined || v === null || !isFinite(v) ? '—' : (sign && v > 0 ? '+' : '') + v.toFixed(2) + '%';
 const cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : 'muted');
-const amt = (v) => v === undefined ? '—' : Number(v).toLocaleString('en-GB', { maximumFractionDigits: v < 1 ? 6 : v < 1000 ? 4 : 2 });
+const amt = (v) => { if (v === undefined || v === null || v === '') return '—'; const n = Number(v); if (!Number.isFinite(n)) return '—'; const frac = Math.abs(n) === 0 ? 0 : Math.abs(n) < 1 ? 8 : Math.abs(n) < 1000 ? 4 : 2; return n.toLocaleString('en-GB', { maximumFractionDigits: frac }); };
 const ago = (iso) => { if (!iso) return '—'; const s = (Date.now() - new Date(iso)) / 1000; if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + 'm ago'; if (s < 86400) return Math.floor(s / 3600) + 'h ago'; return Math.floor(s / 86400) + 'd ago'; };
 const fmtTime = (iso) => iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
 const toast = (m) => { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.remove('show'), 2600); };
@@ -79,6 +79,61 @@ const S = {
   tab: 'health',
 };
 const saveSettings = () => { localStorage.setItem('twc.targets', JSON.stringify(S.targets)); localStorage.setItem('twc.band', S.band); localStorage.setItem('twc.rules', JSON.stringify(S.rules)); };
+
+const REQ_KEY = 'twc.localRequests';
+function titleLocalChain(c) {
+  if (!c) return '';
+  const s = String(c);
+  const m = { eth: 'Ethereum', ethereum: 'Ethereum', btc: 'Bitcoin', bitcoin: 'Bitcoin', sol: 'Solana', solana: 'Solana' };
+  return m[s.toLowerCase()] || s.charAt(0).toUpperCase() + s.slice(1);
+}
+function loadLocalRequests() {
+  try {
+    const rows = JSON.parse(localStorage.getItem(REQ_KEY) || '[]');
+    return Array.isArray(rows) ? rows : [];
+  } catch { return []; }
+}
+function saveLocalRequest(rec) {
+  if (!rec || !(rec.intentId || rec.id)) return rec;
+  const all = loadLocalRequests();
+  const key = rec.intentId || rec.id;
+  const i = all.findIndex((r) => (r.intentId || r.id) === key);
+  const row = { ...(i >= 0 ? all[i] : {}), ...rec, id: key, updatedAt: new Date().toISOString() };
+  if (!row.createdAt) row.createdAt = row.updatedAt;
+  if (i >= 0) all[i] = row; else all.unshift(row);
+  localStorage.setItem(REQ_KEY, JSON.stringify(all.slice(0, 80)));
+  return row;
+}
+function localRequestActivity() {
+  return loadLocalRequests().map((r) => ({
+    id: r.txHash || r.payinHash || r.intentId || r.id,
+    hash: r.txHash || r.payoutHash || r.payinHash,
+    time: r.completedAt || r.createdAt || r.updatedAt,
+    type: r.kind === 'send' ? 'send' : 'swap',
+    chain: (r.fromChain && r.toChain) ? `${titleLocalChain(r.fromChain)} → ${titleLocalChain(r.toChain)}` : (r.chain || r.toChain || r.fromChain || ''),
+    asset: r.fromSymbol || r.asset || '?',
+    amount: r.fromAmount ?? r.amount,
+    toAsset: r.toSymbol,
+    toAmount: r.toAmount,
+    provider: r.provider,
+    status: r.phase === 'done' ? 'finished' : r.phase === 'error' ? 'failed' : (r.status || 'pending'),
+    note: r.phase === 'done' ? 'Recorded from this dashboard' : (r.label || 'Request'),
+    explorerUrl: r.explorerUrl,
+    payinHash: r.payinHash,
+    payoutHash: r.payoutHash || r.txHash,
+    payinExplorerUrl: r.payinExplorerUrl || (r.payinHash && /0x[a-fA-F0-9]+/.test(String(r.payinHash)) ? `https://etherscan.io/tx/${r.payinHash}` : undefined),
+    payoutExplorerUrl: r.payoutExplorerUrl || r.explorerUrl,
+    externalTxUrl: r.externalTxUrl,
+    local: true,
+  }));
+}
+function mergedActivity() {
+  const live = S.snap?.activity || [];
+  const local = localRequestActivity();
+  const seen = new Set(live.map((t) => String(t.hash || t.id || '')).filter(Boolean));
+  const extra = local.filter((t) => !seen.has(String(t.hash || '')) && !seen.has(String(t.id || '')));
+  return [...extra, ...live].sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
+}
 
 // ── analysis ─────────────────────────────────────────────────────────────────
 const SCAM_RX = /(https?:|www\.|\.(com|io|app|xyz|org|net|site|top|vip|live|gift|claim|cc|me)\b|claim|reward|visit|voucher|bonus|airdrop|free\s|gift|\$\s?\d)/i;
@@ -262,7 +317,7 @@ const INFO = {
     'The bar is the current share of the wallet; the white tick is your target. Colour appears when an asset is outside the band you set. Allocation uses the same live prices as the ticker.',
   ]},
   'proposed-swaps': { kicker: 'Rebalance', title: 'Proposed swaps', body: [
-    'Drafts only. The planner sells overweight assets into underweight ones, ignoring noise under 0.5% and skips under $25. Cross-chain routes are labelled so you can see when a swap would leave the current network.',
+    'Drafts only. The planner sells overweight assets into underweight ones, ignoring noise under 0.5% and skips under $1. Cross-chain routes are labelled so you can see when a swap would leave the current network.',
     'Nothing is executed here. Approval always happens on your Tangem card, in the Tangem app.',
   ]},
   guardian: { kicker: '04 · Guardian', title: 'What this tab shows', body: [
@@ -295,7 +350,7 @@ const INFO = {
   ]},
   'deepseek-agent': { kicker: 'AI agent', title: 'DeepSeek agent', body: [
     'Scan now sends the current snapshot to the model (or to the local sample generator if no key is configured). The prompt asks for JSON: a health breakdown with every deduction, risks, up to a few rebalance drafts, and yield ideas.',
-    'The server strips anything that looks like a secret before the request leaves your machine. No private keys or seed phrases exist in this app. Drafts from scam or unknown tokens, under $25, or over 50% of the wallet are dropped after the model replies.',
+    'The server strips anything that looks like a secret before the request leaves your machine. No private keys or seed phrases exist in this app. Drafts from scam or unknown tokens, under $1, or over 50% of the wallet are dropped after the model replies.',
   ]},
   'auto-report': { kicker: 'AI agent', title: 'Auto-report', body: [
     'When this is on, the local server runs a scan on the interval you pick (15 minutes, 1 hour, 4 hours, or daily). It uses the latest snapshot this page sent — if you close the dashboard for a few minutes, the scheduled run is skipped so it does not analyse stale data.',
@@ -385,7 +440,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#inf
 
 async function refreshPrices() {
   if (!S.snap?.assets?.length) return;
-  const syms = [...new Set(S.snap.assets.map((a) => a.symbol))];
+  const syms = priceSyms();
   const pr = await api(`/api/prices?symbols=${syms.join(',')}`).catch(() => null);
   if (!pr) return;
   S.prices = pr.prices || {};
@@ -417,7 +472,7 @@ function renderHealth() {
   el.innerHTML = `
   ${tabIntro('health', 'Wallet health', 'Balances, allocation and a 0–100 score. Demo uses a sample wallet; prices still come from the market feed.')}
   <div class="grid g-health">
-    ${panel({ cls: 'core', dot: 'g', title: 'Wallet value', info: 'wallet-value', sub: `${esc(S.snap.wallet?.name)} · ${S.assets.length} tokens · ${S.byChain.length} networks`, right: sampleChip(), body: `
+    ${panel({ cls: 'core', dot: 'g', title: 'Wallet value', info: 'wallet-value', sub: `${esc(S.snap.wallet?.name)} · ${S.assets.length} token${S.assets.length === 1 ? '' : 's'} · ${S.byChain.length} network${S.byChain.length === 1 ? '' : 's'}`, right: sampleChip(), body: `
       <div class="hero-v">${usd(S.total, 2)}</div>
       <div class="hero-row">
         <span class="pill"><small>24h</small><span class="${cls(S.ch24)}">${pct(S.ch24)} · ${S.ch24usd >= 0 ? '+' : ''}${usd(S.ch24usd, 0)}</span></span>
@@ -434,24 +489,56 @@ function renderHealth() {
     ${panel({ cls: 'cyan', dot: 'c', title: 'Allocation · network', info: 'allocation-network', sub: 'where your value lives', body: S.byChain.map((g) => `<div class="bar-row"><span>${esc(g.key)}</span><div class="bar"><span style="width:${(g.value / S.byChain[0].value * 100).toFixed(1)}%"></span></div><span style="text-align:right">${(g.value / S.total * 100).toFixed(1)}%</span></div>`).join('') + `<div class="note" style="margin-top:10px">${S.snap.addresses?.length || 0} addresses across ${S.byChain.length} networks with value.</div>` })}
   </div>
   <div class="grid g-21">
-    ${panel({ title: 'Holdings', info: 'holdings', sub: `prices: ${esc(S.priceSource)}`, right: `<span class="chip">${S.assets.length} assets</span>`, body: `<div class="tbl-wrap"><table><thead><tr><th>Token</th><th>Network</th><th class="r">Amount</th><th class="r">Price</th><th class="r">Value</th><th class="r">24h</th><th class="r">7d</th><th class="r">Weight</th><th>Status</th></tr></thead><tbody>
-      ${S.assets.map((a, i) => { const f = a.flags[0]; return `<tr class="${f?.k === 'scam' ? 'flag-scam' : ''}"><td><div class="tok">${tokIc(a, i)}<div><b>${esc(a.symbol)}</b><small>${esc(a.name)}</small></div></div></td><td>${esc(a.chain)}</td><td class="r">${amt(a.amount)}</td><td class="r">${a.priceUsd ? usd(a.priceUsd) : '—'}</td><td class="r" style="color:var(--fg)">${usd(a.valueUsd)}</td><td class="r ${cls(a.ch24)}">${pct(a.ch24)}</td><td class="r ${cls(a.ch7)}">${pct(a.ch7)}</td><td class="r">${a.weight.toFixed(1)}%</td><td>${f ? `<span class="chip ${f.k === 'scam' ? 'red' : f.k === 'unknown' ? 'amber' : 'purple'}">${f.k}</span>` : '<span class="chip green">ok</span>'}</td></tr>`; }).join('')}
+    ${panel({ title: 'Holdings', info: 'holdings', sub: `prices: ${esc(S.priceSource)}`, right: `<span class="chip">${S.assets.length} assets</span>`, body: `<div class="tbl-wrap"><table><thead><tr><th>Token</th><th>Network</th><th class="r">Amount</th><th class="r">Price</th><th class="r">Value</th><th class="r">24h</th><th class="r">7d</th><th class="r">Weight</th><th>Status</th><th></th></tr></thead><tbody>
+      ${S.assets.map((a, i) => { const f = a.flags[0]; return `<tr class="${f?.k === 'scam' ? 'flag-scam' : ''}"><td><div class="tok">${tokIc(a, i)}<div><b>${esc(a.symbol)}</b><small>${esc(a.name)}</small></div></div></td><td>${esc(a.chain)}</td><td class="r">${amt(a.amount)}</td><td class="r">${a.priceUsd ? usd(a.priceUsd) : '—'}</td><td class="r" style="color:var(--fg)">${usd(a.valueUsd)}</td><td class="r ${cls(a.ch24)}">${pct(a.ch24)}</td><td class="r ${cls(a.ch7)}">${pct(a.ch7)}</td><td class="r">${a.weight.toFixed(1)}%</td><td>${f ? `<span class="chip ${f.k === 'scam' ? 'red' : f.k === 'unknown' ? 'amber' : 'purple'}">${f.k}</span>` : '<span class="chip green">ok</span>'}</td><td>${a.valueUsd >= 1 && a.verified !== false && S.mode === 'live' ? `<button type="button" class="btn sm" data-send="${i}">Send</button>` : ''}</td></tr>`; }).join('')}
       </tbody></table></div>` })}
     <div class="grid">
     ${panel({ cls: flags.some((a) => a.flags[0].k === 'scam') ? 'red' : 'green', dot: flags.length ? 'bad' : 'ok', title: 'Token flags', info: 'token-flags', sub: 'dust · unknown · scam-looking', right: `<span class="chip">${flags.length}</span>`, body: flags.length ? flags.map((a) => { const f = a.flags[0]; return `<div class="flag ${f.k}"><div class="ic">${f.k === 'scam' ? '!' : f.k === 'unknown' ? '?' : '·'}</div><div><h4>${esc(a.symbol)} <span class="muted" style="font-weight:500">· ${esc(a.chain)}</span> <span class="chip ${f.k === 'scam' ? 'red' : f.k === 'unknown' ? 'amber' : 'purple'}">${f.k}</span></h4><p>${esc(a.name !== a.symbol ? `"${a.name}" — ` : '')}${esc(f.why)}</p></div></div>`; }).join('') : '<div class="flag ok"><div class="ic">✓</div><div><h4>All clean</h4><p>No dust, unknown or scam-looking tokens.</p></div></div>' })}
     ${S.snap.pay ? panel({ cls: 'purple', dot: '', title: 'Tangem Pay', info: 'tangem-pay', sub: 'card balance (read-only)', body: `<div class="big-num purple">${usd(S.snap.pay.balanceUsd)}</div>${(S.snap.pay.transactions || []).slice(0, 3).map((t) => `<div class="kv"><label>${fmtTime(t.time)}</label><span>${esc(t.merchant || t.asset || '')} <b class="${cls(t.amountUsd)}">${usd(t.amountUsd)}</b></span></div>`).join('')}<div class="note">The MCP can read your Tangem Pay balance; it can never see card number, CVV or PIN.</div>` }) : ''}
     </div>
   </div>`;
+  $$('[data-send]', el).forEach((b) => (b.onclick = () => requestSend(S.assets[Number(b.dataset.send)])));
 }
 
 // ── TAB 2: ACTIVITY & TAX ───────────────────────────────────────────────────
+function explorerLinkLabel(url, fallback) {
+  if (!url) return fallback || 'block explorer';
+  const u = String(url);
+  if (/etherscan\.io/i.test(u)) return 'Etherscan';
+  if (/mempool\.space/i.test(u)) return 'mempool.space';
+  if (/solscan\.io/i.test(u)) return 'Solscan';
+  if (/polygonscan/i.test(u)) return 'Polygonscan';
+  if (/arbiscan/i.test(u)) return 'Arbiscan';
+  if (/basescan/i.test(u)) return 'Basescan';
+  if (/bscscan/i.test(u)) return 'BscScan';
+  if (/snowtrace/i.test(u)) return 'Snowtrace';
+  try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return fallback || 'explorer'; }
+}
+function isFinishedStatus(s) { return /^(finished|completed|done)$/i.test(String(s || '')); }
 function txValue(t) { if (t.valueUsd !== undefined && t.valueUsd !== null) return { v: t.valueUsd, est: false }; const p = S.prices[t.asset]?.price; return p && t.amount ? { v: t.amount * p, est: true } : { v: undefined, est: false }; }
-function feeUsd(t) {
+function networkFeeUsd(t) {
   if (t.feeUsd != null && isFinite(t.feeUsd)) return +t.feeUsd;
   if (!t.fee) return 0;
-  const native = { Ethereum: 'ETH', Bitcoin: 'BTC', Solana: 'SOL', Tron: 'TRX', Arbitrum: 'ETH', Polygon: 'POL', 'BNB Chain': 'BNB', 'BNB Smart Chain': 'BNB', Optimism: 'ETH', Base: 'ETH', Avalanche: 'AVAX' }[t.chain] || t.asset;
+  const chain0 = String(t.fromChain || t.chain || '').split('→')[0].trim();
+  const native = { Ethereum: 'ETH', Bitcoin: 'BTC', Solana: 'SOL', Tron: 'TRX', Arbitrum: 'ETH', Polygon: 'POL', 'BNB Chain': 'BNB', 'BNB Smart Chain': 'BNB', Optimism: 'ETH', Base: 'ETH', Avalanche: 'AVAX' }[chain0] || t.feeAsset || t.asset;
   const p = S.prices[native]?.price ?? S.prices[t.asset]?.price;
   return p ? t.fee * p : 0;
+}
+function spreadUsd(t) { return t.spreadUsd != null && isFinite(t.spreadUsd) ? +t.spreadUsd : 0; }
+function feeUsd(t) { return networkFeeUsd(t) + spreadUsd(t); }
+function usdFine(v) {
+  if (v == null || !isFinite(v) || v === 0) return usd(v, 2);
+  return usd(v, Math.abs(v) < 0.01 ? 4 : 2);
+}
+function feeCell(t) {
+  const gas = networkFeeUsd(t);
+  const spr = spreadUsd(t);
+  const tot = gas + spr;
+  if (!tot && !t.fee) return '—';
+  const bits = [];
+  if (gas) bits.push(`gas ${usdFine(gas)}`);
+  if (spr) bits.push(`est. spread ${usdFine(spr)}`);
+  return `${usdFine(tot)}${bits.length ? `<br><small class="muted" title="${esc(t.feeNote || 'Estimated provider spread is not a billed fee.')}">${bits.join(' · ')}</small>` : ''}`;
 }
 const STAT_IC = {
   in: '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" d="M8 3v10M4.5 9.5 8 13l3.5-3.5"/></svg>',
@@ -462,26 +549,38 @@ const STAT_IC = {
 
 function filteredActivity() {
   const f = S.actFilter, now = Date.now(), days = { '7d': 7, '30d': 30, '90d': 90 }[f.range];
-  return (S.snap?.activity || []).filter((t) => (f.type === 'all' || t.type === f.type) && (f.chain === 'all' || t.chain === f.chain) && (f.asset === 'all' || t.asset === f.asset || t.toAsset === f.asset) && (!days || now - new Date(t.time) < days * 864e5) && (!f.q || JSON.stringify(t).toLowerCase().includes(f.q.toLowerCase())));
+  return mergedActivity().filter((t) => (f.type === 'all' || t.type === f.type) && (f.chain === 'all' || t.chain === f.chain) && (f.asset === 'all' || t.asset === f.asset || t.toAsset === f.asset) && (!days || now - new Date(t.time) < days * 864e5) && (!f.q || JSON.stringify(t).toLowerCase().includes(f.q.toLowerCase())));
 }
 function renderActivity() {
-  const el = $('#tab-activity'); const all = S.snap?.activity || [];
-  if (!S.snap) { el.innerHTML = emptyState(); return; }
+  const el = $('#tab-activity'); const all = mergedActivity();
+  const localReqs = loadLocalRequests();
+  if (!S.snap && !localReqs.length) { el.innerHTML = emptyState(); return; }
+  const activityHint = (S.mode === 'live' && (S.snap.roles?.activity === 'express__exchange_history' || !all.length))
+    ? 'Tangem MCP exposes swap history only — ordinary sends and receives are not listed.'
+    : null;
   const rows = filteredActivity(); const f = S.actFilter;
   const chains = [...new Set(all.map((t) => t.chain))], assets = [...new Set(all.flatMap((t) => [t.asset, t.toAsset]).filter(Boolean))];
   const sum = (type) => rows.filter((t) => t.type === type).reduce((s, t) => s + (txValue(t).v || 0), 0);
-  const byAsset = {}; for (const t of rows) { const v = txValue(t).v || 0; const k = t.asset; byAsset[k] = byAsset[k] || { in: 0, out: 0, swapOut: 0, n: 0 }; byAsset[k].n++; if (t.type === 'receive') byAsset[k].in += v; else if (t.type === 'send') byAsset[k].out += v; else if (t.type === 'swap') byAsset[k].swapOut += v; }
+  const byAsset = {}; for (const t of rows) { const v = txValue(t).v || 0; const k = t.asset; byAsset[k] = byAsset[k] || { in: 0, out: 0, swapOut: 0, fees: 0, n: 0 }; byAsset[k].n++; byAsset[k].fees += feeUsd(t); if (t.type === 'receive') byAsset[k].in += v; else if (t.type === 'send') byAsset[k].out += v; else if (t.type === 'swap') byAsset[k].swapOut += v; }
   const anyEst = rows.some((t) => txValue(t).est);
   el.innerHTML = `
-  ${tabIntro('activity', 'Activity & tax', 'Sends, receives and swaps with fiat values. Export a CSV when you are ready — this is not tax advice.')}
+  ${tabIntro('activity', 'Activity & tax', activityHint || 'Sends, receives and swaps with fiat values. Export a CSV when you are ready — this is not tax advice.')}
   <div class="grid g-3 stat-row" style="grid-template-columns:repeat(4,1fr)">
     ${[
       { k: 'in', l: 'Received', v: usd(sum('receive'), 0), n: 'fiat value at time of tx' },
       { k: 'out', l: 'Sent', v: usd(sum('send'), 0), n: 'fiat value at time of tx' },
       { k: 'swap', l: 'Swapped', v: usd(sum('swap'), 0), n: `${rows.filter((t) => t.type === 'swap').length} swaps · ${chains.length} networks` },
-      { k: 'fee', l: 'Fees', v: usd(rows.reduce((s, t) => s + feeUsd(t), 0), 2), n: `${rows.length} transactions in this view` },
+      { k: 'fee', l: 'Fees', v: usd(rows.reduce((s, t) => s + feeUsd(t), 0), 2), n: (() => { const g = rows.reduce((s, t) => s + networkFeeUsd(t), 0); const spr = rows.reduce((s, t) => s + spreadUsd(t), 0); return `Network gas ${usdFine(g)} · Est. provider spread ${usdFine(spr)}`; })() },
     ].map((c) => `<div class="stat-card ${c.k}"><div class="stat-ic">${STAT_IC[c.k]}</div><div class="stat-body"><div class="m-l">${c.l}</div><div class="big-num">${c.v}</div><div class="note">${c.n}</div></div></div>`).join('')}
   </div>
+  ${localReqs.length ? panel({ cls: 'cyan', dot: 'c', title: 'Requests', sub: 'created from this dashboard · kept on this computer', body: `<div class="tbl-wrap"><table><thead><tr><th>When</th><th>Type</th><th>Route</th><th>Status</th><th>Transaction</th></tr></thead><tbody>${localReqs.map((r) => {
+    const route = r.kind === 'send' ? `${r.fromSymbol || r.asset || ''} →` : `${r.fromSymbol || '?'} → ${r.toSymbol || '?'}`;
+    const href = r.explorerUrl;
+    const hash = r.txHash || r.payoutHash || r.payinHash;
+    const hashCell = href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${esc(String(hash ? hash.slice(0, 10) + '…' : 'View'))}</a>` : (hash ? `<code>${esc(String(hash).slice(0, 10))}…</code>` : '—');
+    const chip = r.phase === 'done' ? 'green' : r.phase === 'error' ? 'red' : 'gold';
+    return `<tr><td>${fmtTime(r.completedAt || r.createdAt || r.updatedAt)}</td><td><span class="chip ${r.kind === 'send' ? 'red' : 'cyan'}">${esc(r.kind || 'swap')}</span></td><td>${esc(route)} <small class="muted">${amt(r.fromAmount ?? r.amount)}${r.toAmount ? ` → ${amt(r.toAmount)}` : ''}</small></td><td><span class="chip ${chip}">${esc(r.label || r.status || r.phase || '')}</span></td><td>${hashCell}</td></tr>`;
+  }).join('')}</tbody></table></div>` }) : ''}
   <div class="grid g-21">
   ${panel({ cls: 'gold', dot: 'g', title: 'Transaction history', info: 'tx-history', sub: 'sends · receives · swaps with fiat values', right: `${sampleChip()}<button class="btn sm gold" id="csvBtn">⇩ Export CSV</button>`, body: `
     <div class="tools">
@@ -492,12 +591,21 @@ function renderActivity() {
       <select id="fAsset"><option value="all">All assets</option>${assets.map((c) => `<option ${f.asset === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
       <input class="txt" id="fQ" placeholder="Search address / hash…" value="${esc(f.q)}" style="flex:1;min-width:140px">
     </div>
-    <div class="tbl-wrap"><table><thead><tr><th>Time (local)</th><th>Type</th><th>Asset</th><th class="r">Amount</th><th class="r">Fiat value</th><th>Network</th><th>Counterparty / route</th><th>Status</th></tr></thead><tbody>
-    ${rows.length ? rows.map((t) => { const tv = txValue(t); const tc = { receive: 'green', send: 'red', swap: 'cyan' }[t.type] || ''; return `<tr><td>${fmtTime(t.time)}<br><small class="muted">${ago(t.time)}</small></td><td><span class="chip ${tc}">${t.type === 'receive' ? '↓ ' : t.type === 'send' ? '↑ ' : t.type === 'swap' ? '⇄ ' : ''}${t.type}</span></td><td><b style="color:var(--fg)">${esc(t.asset)}</b>${t.toAsset ? ` → <b style="color:var(--fg)">${esc(t.toAsset)}</b>` : ''}</td><td class="r">${t.type === 'send' ? '−' : t.type === 'receive' ? '+' : ''}${amt(t.amount)}${t.toAmount ? `<br><small class="muted">→ ${amt(t.toAmount)}</small>` : ''}</td><td class="r" style="color:var(--fg)">${tv.v === undefined ? '—' : (tv.est ? '≈ ' : '') + usd(tv.v)}</td><td>${esc(t.chain)}</td><td>${esc(t.type === 'swap' ? (t.provider ? 'via ' + t.provider : 'swap') : (t.counterparty || '—'))}${t.note ? `<br><small class="amber">${esc(t.note)}</small>` : ''}</td><td><span class="chip">${esc(t.status)}</span></td></tr>`; }).join('') : `<tr><td colspan="8"><div class="empty">No transactions match these filters</div></td></tr>`}
+    <div class="tbl-wrap"><table><thead><tr><th>Time (local)</th><th>Type</th><th>Asset</th><th class="r">Amount</th><th class="r">Fiat value</th><th class="r">Fees</th><th>Network</th><th>Counterparty / route</th><th>Status</th></tr></thead><tbody>
+    ${rows.length ? rows.map((t) => { const tv = txValue(t); const tc = { receive: 'green', send: 'red', swap: 'cyan' }[t.type] || ''; const finished = isFinishedStatus(t.status); const failed = /^(failed|tx-failed|expired|refunded)$/i.test(String(t.status || '')); const statusLabel = finished ? 'FINISHED' : String(t.status || '').toUpperCase(); const tick = '<svg class="chip-tick" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.2 8.3l3.1 3.2 6.5-7"/></svg>'; const route = t.type === 'swap'
+      ? (t.provider
+        ? (t.externalTxUrl ? `via <a href="${esc(t.externalTxUrl)}" target="_blank" rel="noopener noreferrer">${esc(t.provider)}</a>` : `via ${esc(t.provider)}`)
+        : 'swap')
+      : esc(t.counterparty || '—');
+    const explorers = [];
+    if (t.payinExplorerUrl) explorers.push(`<a href="${esc(t.payinExplorerUrl)}" target="_blank" rel="noopener noreferrer">${esc(explorerLinkLabel(t.payinExplorerUrl, 'Deposit'))}</a>`);
+    if (t.payoutExplorerUrl) explorers.push(`<a href="${esc(t.payoutExplorerUrl)}" target="_blank" rel="noopener noreferrer">${esc(explorerLinkLabel(t.payoutExplorerUrl, 'Payout'))}</a>`);
+    if (!explorers.length && t.explorerUrl) explorers.push(`<a href="${esc(t.explorerUrl)}" target="_blank" rel="noopener noreferrer">${esc(explorerLinkLabel(t.explorerUrl, 'View tx'))}</a>`);
+    return `<tr><td>${fmtTime(t.time)}<br><small class="muted">${ago(t.time)}</small></td><td><span class="chip ${tc}">${t.type === 'receive' ? '↓ ' : t.type === 'send' ? '↑ ' : t.type === 'swap' ? '⇄ ' : ''}${t.type}</span></td><td><b style="color:var(--fg)">${esc(t.asset)}</b>${t.toAsset ? ` → <b style="color:var(--fg)">${esc(t.toAsset)}</b>` : ''}</td><td class="r">${t.type === 'send' ? '−' : t.type === 'receive' ? '+' : ''}${amt(t.amount)}${t.toAmount != null ? `<br><small class="muted">→ ${amt(t.toAmount)}</small>` : ''}</td><td class="r" style="color:var(--fg)">${tv.v === undefined ? '—' : (tv.est ? '≈ ' : '') + usd(tv.v)}</td><td class="r">${feeCell(t)}</td><td>${esc(t.chain)}</td><td>${route}${t.note ? `<br><small class="amber">${esc(t.note)}</small>` : ''}</td><td><span class="chip ${finished ? 'green chip-done' : failed ? 'red' : ''}">${finished ? tick : ''}${esc(statusLabel)}</span>${explorers.length ? `<br><small class="tx-links">${explorers.join(' · ')}</small>` : (t.hash ? `<br><small class="muted">${esc(String(t.hash).slice(0, 10))}…</small>` : '')}</td></tr>`; }).join('') : `<tr><td colspan="9">${!all.length && activityHint ? `<div class="empty"><b>No swap history</b>${activityHint}</div>` : '<div class="empty">No transactions match these filters</div>'}</td></tr>`}
     </tbody></table></div>
     ${anyEst ? '<div class="note" style="margin-top:8px">≈ = MCP did not return a historical fiat value; estimated at today\'s price. Check before filing.</div>' : ''}` })}
-  ${panel({ cls: 'purple', dot: '', title: 'Tax summary', info: 'tax-summary', sub: 'by asset · filtered period', body: `<div class="tbl-wrap"><table><thead><tr><th>Asset</th><th class="r">In</th><th class="r">Out</th><th class="r">Swapped out</th><th class="r">Txs</th></tr></thead><tbody>${Object.entries(byAsset).sort((a, b) => (b[1].in + b[1].out + b[1].swapOut) - (a[1].in + a[1].out + a[1].swapOut)).map(([k, v]) => `<tr><td><b style="color:var(--fg)">${esc(k)}</b></td><td class="r up">${usd(v.in, 0)}</td><td class="r down">${usd(v.out, 0)}</td><td class="r cyan">${usd(v.swapOut, 0)}</td><td class="r">${v.n}</td></tr>`).join('')}</tbody></table></div>
-    <div class="note" style="margin-top:10px">Swaps usually count as disposals for capital-gains purposes. The CSV includes date, type, asset, amount, fiat value, network, counterparty and hash — ready for Koinly / CoinTracker or your accountant. <b>Not tax advice.</b></div>` })}
+  ${panel({ cls: 'purple', dot: '', title: 'Tax summary', info: 'tax-summary', sub: 'by asset · filtered period', body: `<div class="tbl-wrap"><table><thead><tr><th>Asset</th><th class="r">In</th><th class="r">Out</th><th class="r">Swapped out</th><th class="r">Fees</th><th class="r">Txs</th></tr></thead><tbody>${Object.entries(byAsset).sort((a, b) => (b[1].in + b[1].out + b[1].swapOut) - (a[1].in + a[1].out + a[1].swapOut)).map(([k, v]) => `<tr><td><b style="color:var(--fg)">${esc(k)}</b></td><td class="r up">${usd(v.in, 0)}</td><td class="r down">${usd(v.out, 0)}</td><td class="r cyan">${usd(v.swapOut, 0)}</td><td class="r">${usd(v.fees, 2)}</td><td class="r">${v.n}</td></tr>`).join('') || `<tr><td colspan="6"><div class="empty"><b>No tax lots in this view</b>Same limitation as the history table — only Express swap history is available.</div></td></tr>`}</tbody></table></div>
+    <div class="note" style="margin-top:10px">Swaps usually count as disposals for capital-gains purposes. Fees are network gas from the on-chain receipt plus an estimated provider spread (send value − receive value − gas), labelled as an estimate — not a billed fee. The CSV includes those fee columns with explorer hashes — ready for Koinly / CoinTracker or your accountant. <b>Not tax advice.</b></div>` })}
   </div>`;
   $$('[data-ftype]', el).forEach((b) => (b.onclick = () => { S.actFilter.type = b.dataset.ftype; renderActivity(); }));
   $$('[data-frange]', el).forEach((b) => (b.onclick = () => { S.actFilter.range = b.dataset.frange; renderActivity(); }));
@@ -508,103 +616,457 @@ function renderActivity() {
 }
 function exportCsv() {
   const rows = filteredActivity();
-  const head = ['date_utc', 'type', 'asset', 'amount', 'to_asset', 'to_amount', 'fiat_value_usd', 'fiat_estimated', 'network', 'counterparty', 'fee', 'status', 'hash', 'source'];
+  const head = ['date_utc', 'type', 'asset', 'amount', 'to_asset', 'to_amount', 'fiat_value_usd', 'fiat_estimated', 'network', 'provider', 'counterparty', 'network_fee_eth', 'network_fee_usd', 'spread_usd', 'fees_total_usd', 'fee_note', 'status', 'payin_hash', 'payout_hash', 'payin_url', 'payout_url', 'provider_url', 'hash', 'source'];
   const q = (v) => { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
-  const lines = [head.join(',')].concat(rows.map((t) => { const tv = txValue(t); return [t.time, t.type, t.asset, t.amount, t.toAsset, t.toAmount, tv.v?.toFixed(2), tv.est ? 'yes' : 'no', t.chain, t.counterparty, t.fee, t.status, t.hash, S.snap.sample ? 'SAMPLE' : S.mode].map(q).join(','); }));
+  const lines = [head.join(',')].concat(rows.map((t) => { const tv = txValue(t); return [t.time, t.type, t.asset, t.amount, t.toAsset, t.toAmount, tv.v != null ? Number(tv.v).toFixed(2) : '', tv.est ? 'yes' : 'no', t.chain, t.provider || '', t.type === 'swap' ? (t.provider || t.counterparty || '') : (t.counterparty || ''), t.fee ?? '', networkFeeUsd(t) ? networkFeeUsd(t).toFixed(2) : '', spreadUsd(t) ? spreadUsd(t).toFixed(2) : '', feeUsd(t) ? feeUsd(t).toFixed(2) : '', t.feeNote || '', isFinishedStatus(t.status) ? 'FINISHED' : t.status, t.payinHash || '', t.payoutHash || t.hash || '', t.payinExplorerUrl || '', t.payoutExplorerUrl || t.explorerUrl || '', t.externalTxUrl || '', t.hash, S.snap.sample ? 'SAMPLE' : S.mode].map(q).join(','); }));
   const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `tangem-activity-${S.snap.sample ? 'SAMPLE-' : ''}${new Date().toISOString().slice(0, 10)}.csv`; a.click();
   toast(`Exported ${rows.length} transactions`);
 }
 
 // ── TAB 3: REBALANCE ────────────────────────────────────────────────────────
+const MIN_SWAP_USD = 1;
+const DEFAULT_PRESET = 'ETH / BTC / USDC';
 const PRESETS = {
-  'Balanced 50/30/20': { BTC: 50, ETH: 30, USDC: 10, USDT: 10 },
+  'ETH / BTC / USDC': { ETH: 40, BTC: 40, USDC: 20 },
+  'Balanced 50/30/20': { BTC: 50, ETH: 30, USDC: 20 },
   'BTC heavy': { BTC: 70, ETH: 15, USDC: 15 },
-  'Defensive': { BTC: 30, ETH: 20, USDC: 25, USDT: 25 },
+  'Defensive': { BTC: 30, ETH: 20, USDC: 50 },
   'Current (hold)': null,
 };
+// Native coins use contract "0". USDC is Circle's official Ethereum contract, confirmed
+// exchange-available via express__assets on this wallet's session.
+const EXPRESS_ASSETS = {
+  ETH: { network: 'ethereum', contractAddress: '0', chain: 'Ethereum', decimals: 18 },
+  BTC: { network: 'bitcoin', contractAddress: '0', chain: 'Bitcoin', decimals: 8 },
+  USDC: { network: 'ethereum', contractAddress: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48', chain: 'Ethereum', decimals: 6 },
+};
+function priceSyms() {
+  return [...new Set([
+    ...(S.snap?.assets || []).map((a) => a.symbol),
+    ...Object.keys(PRESETS[DEFAULT_PRESET]),
+    ...Object.keys(S.targets || {}),
+  ].filter(Boolean))];
+}
 function eligible() { return S.bySymbol.filter((g) => g.items.some((a) => !a.flags.some((f) => f.k === 'scam' || f.k === 'unknown')) && g.value >= 1); }
+function looksLikeAutoSingleTarget(t, held) {
+  if (!t || !Object.keys(t).length || !held.length) return true;
+  const keys = Object.keys(t).filter((k) => (t[k] || 0) > 0);
+  return keys.length === 1 && held.includes(keys[0]) && Math.abs((t[keys[0]] || 0) - 100) < 1;
+}
 function ensureTargets() {
-  const el = eligible().map((g) => g.key);
-  if (!S.targets || !Object.keys(S.targets).some((k) => el.includes(k))) {
-    S.targets = {}; const has = (k) => el.includes(k);
-    if (has('BTC') && has('ETH')) { S.targets = { BTC: 45, ETH: 25 }; const st = el.filter((k) => STABLES.has(k)); st.forEach((k) => (S.targets[k] = 20 / (st.length || 1))); if (has('SOL')) S.targets.SOL = 10; else S.targets.BTC += 10; if (!st.length) S.targets.BTC += 20; }
-    else el.forEach((k) => (S.targets[k] = +(100 / el.length).toFixed(1)));
+  const held = eligible().map((g) => g.key);
+  if (localStorage.getItem('twc.targetSchema') !== '2' && looksLikeAutoSingleTarget(S.targets, held)) {
+    S.targets = { ...PRESETS[DEFAULT_PRESET] };
+    localStorage.setItem('twc.targetSchema', '2');
+    saveSettings();
   }
-  el.forEach((k) => (S.targets[k] = S.targets[k] ?? 0));
+  if (!S.targets || !Object.keys(S.targets).length) {
+    S.targets = { ...PRESETS[DEFAULT_PRESET] };
+    saveSettings();
+  }
+}
+function assetRef(sym, chain) {
+  if (EXPRESS_ASSETS[sym]) return EXPRESS_ASSETS[sym];
+  const net = String(chain || '').toLowerCase().replace(/\s+/g, '-');
+  return { network: net === 'bnb-chain' ? 'bsc' : net, contractAddress: '0', chain: chain || 'Ethereum' };
+}
+function pairKey(a) { return `${String(a?.network || '').toLowerCase()}|${String(a?.contractAddress || '0').toLowerCase()}`; }
+function hasExpressRoute(from, to) {
+  if (S.mode !== 'live') return true;
+  const pairs = S.expressPairs;
+  if (!pairs) return true;
+  const f = assetRef(from.symbol, from.chain), t = assetRef(to.symbol, to.chain);
+  return pairs.some((p) => pairKey(p.from) === pairKey(f) && pairKey(p.to) === pairKey(t));
+}
+async function loadExpressPairs() {
+  if (S.mode !== 'live' || S.mcp?.status !== 'connected') { S.expressPairs = null; return; }
+  const from = eligible().map((g) => assetRef(g.key, g.items[0]?.chain)).filter((x, i, arr) => arr.findIndex((y) => pairKey(y) === pairKey(x)) === i);
+  const to = [...new Set([...Object.keys(S.targets || {}), ...Object.keys(PRESETS[DEFAULT_PRESET])])].map((s) => EXPRESS_ASSETS[s]).filter(Boolean);
+  if (!from.length || !to.length) { S.expressPairs = []; return; }
+  try {
+    const r = await api('/api/live/call', { method: 'POST', body: { name: 'express__pairs', args: { from: from.map(({ network, contractAddress }) => ({ network, contractAddress })), to: to.map(({ network, contractAddress }) => ({ network, contractAddress })) } } });
+    S.expressPairs = r.parsed?.pairs || [];
+  } catch { /* keep previous cache; drafts still show with a route check once data arrives */ }
+}
+function activePresetName() {
+  const t = S.targets || {};
+  for (const [name, pr] of Object.entries(PRESETS)) {
+    if (!pr) continue;
+    const keys = new Set([...Object.keys(pr), ...Object.keys(t).filter((k) => (t[k] || 0) > 0)]);
+    if ([...keys].every((k) => Math.abs((t[k] || 0) - (pr[k] || 0)) < 0.6)) return name;
+  }
+  return null;
 }
 function plan() {
   ensureTargets();
-  const groups = eligible(); const total = groups.reduce((s, g) => s + g.value, 0);
-  const rows = Object.keys(S.targets).map((k) => { const g = groups.find((x) => x.key === k); const cur = g ? g.value / total * 100 : 0; return { k, cur, tgt: S.targets[k] || 0, drift: cur - (S.targets[k] || 0), value: g?.value || 0, g }; }).sort((a, b) => b.value - a.value);
+  const groups = eligible();
+  const total = S.total || groups.reduce((s, g) => s + g.value, 0);
+  const keys = new Set([...Object.keys(S.targets || {}), ...groups.map((g) => g.key)]);
+  const rows = [...keys].map((k) => {
+    const g = groups.find((x) => x.key === k);
+    const cur = total && g ? g.value / total * 100 : 0;
+    const tgt = S.targets[k] || 0;
+    return { k, cur, tgt, drift: cur - tgt, value: g?.value || 0, g };
+  }).sort((a, b) => b.tgt - a.tgt || b.value - a.value);
   const sumT = rows.reduce((s, r) => s + r.tgt, 0);
-  // Trigger when any asset is outside the band, then bring everything back to target (ignoring <0.5% noise)
   const triggered = rows.some((r) => Math.abs(r.drift) > S.band);
+  const minUsd = MIN_SWAP_USD;
   const over = triggered ? rows.filter((r) => r.drift > 0.5 && r.g).map((r) => ({ ...r, usd: (r.drift / 100) * total })).sort((a, b) => b.usd - a.usd) : [];
   const under = triggered ? rows.filter((r) => r.drift < -0.5).map((r) => ({ ...r, usd: (-r.drift / 100) * total })).sort((a, b) => b.usd - a.usd) : [];
-  const swaps = [];
+  const swaps = [], skipped = [];
   for (const o of over) for (const u of under) {
-    if (o.usd < 25) break; if (u.usd < 25) continue;
-    const v = Math.min(o.usd, u.usd); o.usd -= v; u.usd -= v;
+    if (o.usd < minUsd) break; if (u.usd < minUsd) continue;
+    const v = Math.min(o.usd, u.usd);
     const from = o.g.items.filter((a) => a.verified !== false).sort((a, b) => b.valueUsd - a.valueUsd)[0];
+    if (!from?.priceUsd) continue;
+    const dest = EXPRESS_ASSETS[u.k];
     const toSame = u.g?.items.find((a) => a.chain === from.chain && a.verified !== false);
-    const to = toSame || u.g?.items.filter((a) => a.verified !== false).sort((a, b) => b.valueUsd - a.valueUsd)[0] || { symbol: u.k, chain: from.chain };
-    swaps.push({ from, to, usd: v, fromAmount: v / from.priceUsd, toAmount: S.prices[to.symbol]?.price ? v / S.prices[to.symbol].price : undefined, cross: from.chain !== to.chain });
+    const to = toSame || u.g?.items.filter((a) => a.verified !== false).sort((a, b) => b.valueUsd - a.valueUsd)[0] || { symbol: u.k, chain: dest?.chain || from.chain, priceUsd: S.prices[u.k]?.price };
+    if (!hasExpressRoute(from, to)) { skipped.push({ from: from.symbol, to: to.symbol }); continue; }
+    o.usd -= v; u.usd -= v;
+    const toPx = to.priceUsd || S.prices[to.symbol]?.price;
+    swaps.push({ from, to, usd: v, fromAmount: v / from.priceUsd, toAmount: toPx ? v / toPx : undefined, cross: from.chain !== to.chain });
   }
-  return { rows, sumT, swaps, total };
+  return { rows, sumT, swaps, skipped, total, minUsd };
 }
 function renderRebalance() {
   const el = $('#tab-rebalance'); if (!S.assets.length) { el.innerHTML = emptyState(); return; }
   const p = plan(); const ok = Math.abs(p.sumT - 100) < 0.5; const live = S.mode === 'live';
+  const active = activePresetName();
   el.innerHTML = `
-  ${tabIntro('rebalance', 'Rebalance', 'Set target weights and review draft swaps. Nothing is sent until you approve it on your Tangem card.')}
+  ${tabIntro('rebalance', 'Rebalance', 'Set a target mix, compare it with the live wallet, and review draft swaps. Nothing is sent until you approve it on your Tangem card.')}
   <div class="grid g-12">
-    ${panel({ cls: 'gold', dot: 'g', title: 'Target weights', info: 'targets', sub: 'set your ideal mix', right: sampleChip(), body: `<div class="tools">${Object.keys(PRESETS).map((n) => `<button class="fchip" data-preset="${esc(n)}">${esc(n)}</button>`).join('')}</div>
-      ${p.rows.map((r) => `<div class="tgt-row"><b style="color:var(--fg)">${esc(r.k)}</b><input type="range" min="0" max="100" step="1" value="${r.tgt}" data-tgt="${esc(r.k)}"><input class="num" type="number" min="0" max="100" step="0.5" value="${+r.tgt.toFixed(1)}" data-tgtn="${esc(r.k)}"><span class="muted" style="text-align:right">${r.cur.toFixed(1)}%</span></div>`).join('')}
+    ${panel({ cls: 'gold', dot: 'g', title: 'Target mix', info: 'targets', sub: 'pick a preset or drag the sliders', right: sampleChip(), body: `<div class="tools" role="listbox" aria-label="Target presets">${Object.keys(PRESETS).map((n) => `<button type="button" class="fchip ${active === n ? 'on' : ''}" data-preset="${esc(n)}" aria-selected="${active === n ? 'true' : 'false'}">${esc(n)}</button>`).join('')}</div>
+      ${p.rows.map((r) => `<div class="tgt-row"><b style="color:var(--fg)">${esc(r.k)}</b><input type="range" min="0" max="100" step="1" value="${r.tgt}" data-tgt="${esc(r.k)}" aria-label="${esc(r.k)} target"><input class="num" type="number" min="0" max="100" step="0.5" value="${+r.tgt.toFixed(1)}" data-tgtn="${esc(r.k)}" aria-label="${esc(r.k)} target percent"><span class="muted" style="text-align:right">now ${r.cur.toFixed(1)}%</span></div>`).join('')}
       <div class="sum-bar" style="background:${ok ? 'rgba(61,255,156,.07)' : 'rgba(255,93,108,.08)'};border:1px solid ${ok ? 'rgba(61,255,156,.3)' : 'rgba(255,93,108,.35)'}"><span class="${ok ? 'up' : 'down'}">Targets total ${p.sumT.toFixed(1)}%</span><span class="spacer"></span>${ok ? '✓ ready' : 'must equal 100%'}</div>
-      <div class="kv" style="margin-top:12px"><label>Rebalance band</label><span><input class="num" type="number" id="band" value="${S.band}" min="0" max="50" step="0.5"> % drift before acting</span></div>
-      <div class="note" style="margin-top:6px">Scam/unknown tokens are excluded. Weights are saved in this browser.</div>` })}
+      <div class="kv" style="margin-top:12px"><label>Rebalance band</label><span><input class="num" type="number" id="band" value="${S.band}" min="0" max="50" step="0.5"> % drift before drafting</span></div>
+      <div class="note" style="margin-top:6px">Unheld assets (for example USDC) stay in the target so drift is visible. Drafts use Tangem Express routes only. Minimum draft size ${usd(p.minUsd, 0)}.</div>` })}
     <div class="grid">
     ${panel({ cls: 'cyan', dot: 'c', title: 'Drift', info: 'drift', sub: 'current vs target (white tick)', body: p.rows.map((r) => `<div class="bar-row" style="grid-template-columns:70px 1fr 120px"><span>${esc(r.k)}</span><div class="bar"><span style="width:${Math.min(100, r.cur)}%;${Math.abs(r.drift) > S.band ? (r.drift > 0 ? 'background:linear-gradient(90deg,var(--gold),var(--amber))' : 'background:linear-gradient(90deg,#4a8cff,var(--cyan))') : ''}"></span><i class="tgt" style="left:${Math.min(99.5, r.tgt)}%"></i></div><span style="text-align:right">${r.cur.toFixed(1)} → ${r.tgt.toFixed(1)}% <b class="${Math.abs(r.drift) > S.band ? (r.drift > 0 ? 'amber' : 'cyan') : 'muted'}">${r.drift > 0 ? '+' : ''}${r.drift.toFixed(1)}</b></span></div>`).join('') })}
     ${panel({ cls: 'core', dot: 'g', title: 'Proposed swaps', info: 'proposed-swaps', sub: 'drafts only · nothing is executed', right: `<span class="chip gold">${p.swaps.length} draft${p.swaps.length === 1 ? '' : 's'}</span>`, body: !ok ? '<div class="empty"><b>Fix your targets</b>Weights must add up to 100% to draft swaps</div>' : p.swaps.length ? p.swaps.map((s, i) => `
       <div class="swap-card"><span class="chip example draft">Draft — approve on your Tangem card</span>
         <div class="m-l">Swap ${i + 1} · ≈ ${usd(s.usd, 0)}${s.cross ? ' · cross-chain' : ''}</div>
         <div class="swap-line"><span>${amt(s.fromAmount)} ${esc(s.from.symbol)}</span><span class="muted" style="font-size:10px">${esc(s.from.chain)}</span><span class="arrow">⇄</span><span>${s.toAmount ? '≈ ' + amt(s.toAmount) : ''} ${esc(s.to.symbol)}</span><span class="muted" style="font-size:10px">${esc(s.to.chain)}</span></div>
-        <p>Brings ${esc(s.from.symbol)} back toward target and tops up ${esc(s.to.symbol)}. ${live ? 'Clicking request sends it to your Tangem app — you check provider, fee and amount, then tap your card.' : 'In LIVE mode this creates a swap request in the Tangem app; you approve it by tapping your card.'}</p>
-        <div style="display:flex;gap:6px;margin-top:8px"><button class="btn sm ${live ? 'primary' : 'cyan'}" data-req="${i}">${live ? 'Send request to Tangem app' : 'Preview request'}</button></div>
-      </div>`).join('') : `<div class="empty"><b>Within band ✓</b>Every asset is within ±${S.band}% of its target — no swaps needed</div>` })}
+        <p>Brings ${esc(s.from.symbol)} back toward target and tops up ${esc(s.to.symbol)}. ${live ? 'Clicking request only creates a Tangem Express intent — you check provider, fee and amount, then tap your card.' : 'In LIVE mode this creates a swap request in the Tangem app; you approve it by tapping your card.'}</p>
+        <div style="display:flex;gap:6px;margin-top:8px"><button type="button" class="btn sm ${live ? 'primary' : 'cyan'}" data-req="${i}">${live ? 'Review request' : 'Preview request'}</button></div>
+      </div>`).join('') + (p.skipped?.length ? `<div class="note" style="margin-top:8px">${p.skipped.map((x) => `No Tangem Express route for ${esc(x.from)} → ${esc(x.to)}.`).join(' ')}</div>` : '') : `<div class="empty"><b>Within band ✓</b>Every asset is within ±${S.band}% of its target — no swaps needed</div>` })}
     </div>
   </div>`;
-  const setT = (k, v) => { S.targets[k] = Math.max(0, Math.min(100, Number(v) || 0)); saveSettings(); renderRebalance(); };
+  const setT = (k, v) => { S.targets[k] = Math.max(0, Math.min(100, Number(v) || 0)); localStorage.setItem('twc.targetSchema', '2'); saveSettings(); renderRebalance(); };
   $$('[data-tgt]', el).forEach((i) => (i.onchange = () => setT(i.dataset.tgt, i.value)));
   $$('[data-tgtn]', el).forEach((i) => (i.onchange = () => setT(i.dataset.tgtn, i.value)));
   $('#band', el).onchange = (e) => { S.band = Number(e.target.value) || 0; saveSettings(); renderRebalance(); };
   $$('[data-preset]', el).forEach((b) => (b.onclick = () => {
-    const pr = PRESETS[b.dataset.preset]; const el2 = eligible().map((g) => g.key); const t = {};
-    if (!pr) { const tot = eligible().reduce((s, g) => s + g.value, 0); el2.forEach((k) => (t[k] = +(eligible().find((g) => g.key === k).value / tot * 100).toFixed(1))); }
-    else { el2.forEach((k) => (t[k] = 0)); let rest = 0; for (const [k, v] of Object.entries(pr)) { if (el2.includes(k)) t[k] = v; else rest += v; } if (rest) { const st = el2.find((k) => STABLES.has(k)) || el2[0]; t[st] += rest; } }
-    S.targets = t; saveSettings(); renderRebalance(); toast(`Preset: ${b.dataset.preset}`);
+    const pr = PRESETS[b.dataset.preset];
+    if (!pr) {
+      const held = eligible(); const tot = held.reduce((s, g) => s + g.value, 0) || 1;
+      S.targets = Object.fromEntries(held.map((g) => [g.key, +(g.value / tot * 100).toFixed(1)]));
+    } else {
+      S.targets = { ...pr };
+    }
+    localStorage.setItem('twc.targetSchema', '2');
+    saveSettings(); renderRebalance(); toast(`Target: ${b.dataset.preset}`);
   }));
   $$('[data-req]', el).forEach((b) => (b.onclick = () => requestSwap(p.swaps[Number(b.dataset.req)])));
 }
 async function requestSwap(s) {
-  const values = { from: s.from.symbol, to: s.to.symbol, amount: +s.fromAmount.toPrecision(6), fromChain: s.from.chain, toChain: s.to.chain };
-  let draft = { tool: '(Tangem MCP swap tool)', args: values, missing: [] };
-  if (S.mode === 'live') { try { draft = await api('/api/live/draft', { method: 'POST', body: { kind: 'swap', values } }); } catch (e) { toast(e.message); } }
-  openModal(`<h2>Swap request</h2><div class="sub">${S.mode === 'live' ? 'Tangem MCP · request only' : 'Preview · demo mode — nothing will be sent'}</div>
+  const live = S.mode === 'live';
+  const fromAmt = decStr(s.fromAmount);
+  openModal(`<h2>Swap request</h2><div class="sub">${live ? 'Tangem Express · quoting live routes' : 'Preview · demo mode — nothing will be sent'}</div>
     <div class="swap-line"><span>${amt(s.fromAmount)} ${esc(s.from.symbol)}</span><span class="arrow">⇄</span><span>${esc(s.to.symbol)}</span><span class="muted" style="font-size:10px">≈ ${usd(s.usd, 0)}</span></div>
-    <div class="card-approve"><img src="/logo.svg" alt=""><div><b>You stay in control.</b><p style="margin:2px 0 0">The MCP can only <i>request</i>. The swap opens in the Tangem app with details pre-filled; you check provider, fee and amount, then tap your card to sign.</p></div></div>
-    <div class="kv"><label>MCP tool</label><span class="cyan">${esc(draft.tool || 'not mapped yet — see MCP console')}</span></div>
-    <div class="m-l" style="margin:8px 0 4px">Arguments (editable)</div><textarea id="reqArgs">${esc(JSON.stringify(draft.args, null, 2))}</textarea>
-    ${draft.missing?.length ? `<p class="amber">Required by the tool but not filled: ${draft.missing.map(esc).join(', ')}</p>` : ''}
-    <div class="row"><button class="btn" data-close>Cancel</button>${S.mode === 'live' ? `<button class="btn primary" id="reqSend" ${draft.tool ? '' : 'disabled'}>Create request in Tangem app</button>` : '<button class="btn gold" data-close>Got it</button>'}</div>`);
-  const btn = $('#reqSend'); if (btn) btn.onclick = async () => {
-    let args; try { args = JSON.parse($('#reqArgs').value); } catch { return toast('Arguments are not valid JSON'); }
-    btn.disabled = true; btn.textContent = 'Sending…';
-    try { const r = await api('/api/live/request', { method: 'POST', body: { tool: draft.tool, args, confirmed: true } }); $('#modal').insertAdjacentHTML('beforeend', `<p class="up">Request created — check your phone for the Tangem notification (or the link below).</p><pre class="code">${esc(JSON.stringify(r.parsed, null, 2))}</pre>`); btn.textContent = 'Sent ✓'; }
-    catch (e) { btn.disabled = false; btn.textContent = 'Retry'; toast(e.message); }
+    <div id="reqBody"><div class="note">${live ? 'Asking Tangem Express for a quote…' : 'Demo preview only.'}</div></div>
+    <p class="down" id="reqError" hidden></p>
+    <div class="row"><button class="btn" data-close>Cancel</button></div>`);
+  if (!live) {
+    $('#reqBody').innerHTML = `<div class="card-approve"><img src="/logo.svg" alt=""><div><b>Demo only.</b><p style="margin:2px 0 0">In LIVE mode this quotes Tangem Express, then creates a request you approve on your card.</p></div></div>`;
+    return;
+  }
+  let prep;
+  try {
+    prep = await api('/api/live/prepare-swap', { method: 'POST', body: {
+      fromSymbol: s.from.symbol, fromChain: s.from.chain, toSymbol: s.to.symbol, toChain: s.to.chain,
+      fromAmount: fromAmt, sendNotification: true,
+    } });
+  } catch (e) {
+    prep = { ok: false, reason: (e.body && (e.body.reason || e.body.error)) || e.message };
+  }
+  paintPreparedModal('swap', s, prep);
+}
+
+function decStr(n, max = 18) {
+  if (typeof n === 'string' && /^\d+(\.\d+)?$/.test(n.trim())) {
+    const raw = n.trim();
+    const [i, f = ''] = raw.split('.');
+    const frac = f.slice(0, max).replace(/0+$/, '');
+    return frac ? `${i}.${frac}` : i;
+  }
+  const x = Number(n);
+  if (!Number.isFinite(x) || x < 0) return '0';
+  // toFixed(18) can emit IEEE residue (0.010634850000000001). Cap display digits.
+  return x.toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: Math.min(max, 12) });
+}
+
+function showReqError(msg) {
+  const el = $('#reqError'); if (!el) return toast(msg);
+  el.hidden = !msg;
+  el.textContent = msg || '';
+}
+
+let _statusPoll = null;
+function stopStatusPoll() {
+  if (_statusPoll && _statusPoll.timer) clearInterval(_statusPoll.timer);
+  _statusPoll = null;
+  const hintEl = $('#reqStatusHint');
+  if (hintEl && hintEl.dataset.auto === '1') hintEl.hidden = true;
+}
+
+function statusMarkSvg(phase) {
+  if (phase === 'done') {
+    return '<svg viewBox="0 0 52 52" class="status-tick" aria-hidden="true"><circle class="status-tick-circle" cx="26" cy="26" r="24"/><path class="status-tick-check" d="M14.5 27.2l8.2 8.2 15.6-16.4"/></svg>';
+  }
+  if (phase === 'error') {
+    return '<svg viewBox="0 0 52 52" class="status-cross" aria-hidden="true"><circle class="status-cross-circle" cx="26" cy="26" r="24"/><path class="status-cross-arm" d="M18 18l16 16"/><path class="status-cross-arm" d="M34 18L18 34"/></svg>';
+  }
+  return '<svg viewBox="0 0 52 52" class="status-wait" aria-hidden="true"><circle cx="26" cy="26" r="24" fill="none" stroke="currentColor" stroke-width="3" opacity=".3"/><circle class="status-wait-arc" cx="26" cy="26" r="24" fill="none" stroke="currentColor" stroke-width="3" stroke-dasharray="40 111" stroke-linecap="round"/></svg>';
+}
+
+function paintIntentStatus(c, meta) {
+  const el = $('#reqStatusOut');
+  if (!el) return;
+  const view = c || {};
+  const phase = view.phase || (view.ok === false ? 'error' : 'pending');
+  const cls = phase === 'done' ? 'is-done' : phase === 'error' ? 'is-error' : (phase === 'progress' ? 'is-progress' : 'is-wait');
+  const label = view.label || (phase === 'done' ? 'Done' : phase === 'error' ? 'Failed' : 'Waiting for approval in Tangem app');
+  const msg = view.message || view.reason || view.error || '';
+  const links = Array.isArray(view.links) && view.links.length
+    ? view.links
+    : ((view.explorerUrl || view.txHash) ? [{ hash: view.txHash, url: view.explorerUrl, label: view.explorerLabel || 'block explorer', role: 'Transaction' }] : []);
+  const linkHtml = links.filter((l) => l && (l.url || l.hash)).map((l) => {
+    const text = l.hash ? String(l.hash) : (l.label || 'Open');
+    const role = l.role ? `<span class="muted">${esc(l.role)} · </span>` : '';
+    const where = l.label && l.hash ? ` on ${esc(l.label)}` : '';
+    return l.url
+      ? `<div class="status-hash">${role}<a href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>${where}</div>`
+      : `<div class="status-hash">${role}<code>${esc(text)}</code></div>`;
+  }).join('');
+  el.innerHTML = `<div class="status-card ${cls}" role="status" aria-live="polite">
+    <div class="status-mark">${statusMarkSvg(phase)}</div>
+    <div class="status-body">
+      <div class="status-label">${esc(label)}</div>
+      ${msg ? `<div class="status-msg">${esc(msg)}</div>` : ''}
+      ${linkHtml}
+    </div>
+  </div>`;
+  if (meta && meta.intentId) {
+    saveLocalRequest({
+      intentId: meta.intentId,
+      kind: meta.kind || view.kind,
+      phase,
+      status: view.status,
+      label,
+      txHash: view.txHash,
+      payinHash: view.payinHash,
+      payoutHash: view.payoutHash,
+      explorerUrl: view.explorerUrl,
+      provider: view.provider || meta.provider,
+      fromSymbol: meta.fromSymbol,
+      toSymbol: meta.toSymbol,
+      fromAmount: meta.fromAmount,
+      toAmount: meta.toAmount,
+      fromChain: meta.fromChain,
+      toChain: meta.toChain,
+      chain: meta.fromChain || meta.chain,
+      completedAt: view.completedAt,
+    });
+    if (S.tab === 'activity') renderActivity();
+  }
+  if (!view.ok && phase === 'error') showReqError(msg);
+  else showReqError('');
+}
+
+function bindStatusButton(meta) {
+  const st = $('#reqStatus');
+  if (!st || !meta || !meta.intentId) return;
+  const run = async (fromPoll) => {
+    if (!fromPoll) { st.disabled = true; st.textContent = 'Checking…'; }
+    try {
+      const c = await api('/api/live/check-intent', {
+        method: 'POST',
+        body: {
+          intentId: meta.intentId,
+          kind: meta.kind,
+          network: meta.network || meta.fromChain,
+          toNetwork: meta.toNetwork || meta.toChain,
+        },
+      });
+      paintIntentStatus(c, meta);
+      if (c.phase === 'done' || c.phase === 'error') {
+        stopStatusPoll();
+        const hintEl = $('#reqStatusHint');
+        if (hintEl) { hintEl.hidden = false; hintEl.dataset.auto = ''; hintEl.textContent = c.phase === 'done' ? '' : (c.message || ''); }
+      }
+    } catch (e) {
+      const body = (e && e.body) || {};
+      if (body.phase) paintIntentStatus(body, meta);
+      else paintIntentStatus({ ok: false, phase: 'error', label: 'Error', message: body.reason || body.error || e.message || 'Status check failed' }, meta);
+    }
+    st.disabled = false;
+    st.textContent = 'Check status';
+  };
+  st.onclick = async () => {
+    await run(false);
+    const current = $('#reqStatusOut .status-card');
+    const terminal = current && (current.classList.contains('is-done') || current.classList.contains('is-error'));
+    if (terminal) return;
+    stopStatusPoll();
+    const started = Date.now();
+    const hintEl = $('#reqStatusHint');
+    if (hintEl) { hintEl.hidden = false; hintEl.dataset.auto = '1'; hintEl.textContent = 'Checking again every 10s for up to 5 min'; }
+    _statusPoll = { timer: setInterval(() => {
+      if (Date.now() - started > 5 * 60 * 1000) {
+        stopStatusPoll();
+        const h = $('#reqStatusHint');
+        if (h) { h.hidden = false; h.dataset.auto = ''; h.textContent = 'Stopped auto-check after 5 min — click to check again'; }
+        return;
+      }
+      if (!$('#modalBg') || !$('#modalBg').classList.contains('show') || !$('#reqStatus')) { stopStatusPoll(); return; }
+      run(true);
+    }, 10_000) };
   };
 }
+
+function requestMeta(kind, prep, intentId) {
+  const d = (prep && prep.display) || {};
+  return {
+    intentId,
+    kind,
+    provider: d.provider,
+    fromSymbol: d.fromSymbol || d.symbol,
+    toSymbol: d.toSymbol,
+    fromAmount: d.fromAmount ?? d.amount,
+    toAmount: d.toAmount,
+    fromChain: d.fromChain || d.chain,
+    toChain: d.toChain,
+    network: d.fromChain || d.chain || d.network,
+    toNetwork: d.toChain,
+    chain: d.fromChain || d.chain,
+  };
+}
+
+function finishRequestCreated({ kind, prep, intentId, deeplink, warning }) {
+  const meta = requestMeta(kind, prep, intentId);
+  if (intentId) saveLocalRequest({ ...meta, phase: 'pending', status: 'CREATED', label: 'Waiting for approval in Tangem app' });
+  const intentHtml = intentId
+    ? `<div class="kv"><label>Intent id</label><code style="user-select:all;word-break:break-all">${esc(String(intentId))}</code></div>`
+    : '<p class="down">No intent id came back. Check the Tangem app before sending again — a request may already be waiting.</p>';
+  const linkHtml = deeplink
+    ? `<p><a class="btn primary" href="${esc(deeplink)}">Open in Tangem app</a></p>
+       <div class="kv"><label>Deeplink</label><code style="user-select:all;word-break:break-all">${esc(String(deeplink))}</code></div>`
+    : '';
+  const lead = warning
+    ? '<p class="up">Request may already exist on Tangem. Do not send again until you have checked the app.</p>'
+    : '<p class="up">Request created. Approve it in the Tangem app — this dashboard cannot sign.</p>';
+  $('#reqResult').innerHTML = `${lead}${intentHtml}${linkHtml}
+    ${intentId ? '<p><button type="button" class="btn sm cyan" id="reqStatus">Check status</button> <span class="muted" id="reqStatusHint" hidden></span></p><div id="reqStatusOut"></div>' : ''}`;
+  if (intentId) {
+    paintIntentStatus({ ok: true, phase: 'pending', status: 'CREATED', label: 'Waiting for approval in Tangem app' }, meta);
+    bindStatusButton(meta);
+  }
+  if (S.tab === 'activity') renderActivity();
+}
+
+function paintPreparedModal(kind, src, prep) {
+  $$('#modal > .row').forEach((r) => r.remove());
+  const errEl = () => { if (!$('#reqError')) { const p = document.createElement('p'); p.className = 'down'; p.id = 'reqError'; $('#modal')?.appendChild(p); } return $('#reqError'); };
+  errEl();
+  if (!prep?.ok) {
+    showReqError(prep?.reason || prep?.error || 'Tangem could not prepare this request');
+    const body = $('#reqBody');
+    if (body) body.innerHTML = `<div class="empty"><b>This action cannot be sent</b>${esc(prep?.reason || 'No Express route or quote.')}</div>`;
+    return;
+  }
+  showReqError('');
+  const d = prep.display || {};
+  const quoteBlock = kind === 'swap' ? `
+    <div class="kv"><label>Provider</label><span class="cyan">${esc(d.provider)}</span></div>
+    <div class="kv"><label>Rate</label><span>${esc(d.rateType)}${d.txType ? ` · ${esc(d.txType)}` : ''}</span></div>
+    <div class="kv"><label>You send</label><span>${amt(d.fromAmount)} ${esc(d.fromSymbol)} <small class="muted">${esc(d.fromChain || '')} · ${esc(d.fromAddressHint || '')}</small></span></div>
+    <div class="kv"><label>You receive (est.)</label><span class="up">≈ ${amt(d.toAmount)} ${esc(d.toSymbol)} <small class="muted">${esc(d.toChain || '')} · ${esc(d.payoutAddressHint || '')}</small></span></div>
+    ${d.expiresAt ? `<div class="kv"><label>Quote expires</label><span>${esc(fmtTime(d.expiresAt))}</span></div>` : ''}
+    ${d.averageDuration ? `<div class="kv"><label>Typical time</label><span>~${Math.round(d.averageDuration / 60)} min</span></div>` : ''}
+  ` : `
+    <div class="kv"><label>Send</label><span>${esc(d.amount)} ${esc(d.symbol)} <small class="muted">${esc(d.chain || '')}</small></span></div>
+    <div class="kv"><label>From</label><span>${esc(d.fromAddressHint)}</span></div>
+    <div class="kv"><label>To</label><span>${esc(d.toAddressHint)}</span></div>
+  `;
+  $('#reqBody').innerHTML = `
+    <div class="card-approve"><img src="/logo.svg" alt=""><div><b>You stay in control.</b><p style="margin:2px 0 0">This only creates a request. Nothing is signed until you check the details in the Tangem app and tap your card.</p></div></div>
+    ${quoteBlock}
+    <div class="kv"><label>MCP tool</label><span class="cyan">${esc(prep.tool)}</span></div>
+    <label class="kv" style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="reqNotify" checked> <span>Notify me on the Tangem app (push)</span></label>
+    <div class="row" style="margin-top:12px"><button class="btn" data-close>Cancel</button><button class="btn primary" id="reqSend">Send to Tangem app</button></div>
+    <div id="reqResult"></div>`;
+  const btn = $('#reqSend');
+  btn.onclick = async () => {
+    const notify = $('#reqNotify') ? $('#reqNotify').checked : true;
+    const args = JSON.parse(JSON.stringify(prep.args));
+    if (kind === 'swap') args.sendNotification = notify;
+    else if (args.request) args.request.sendNotification = notify;
+    btn.disabled = true; btn.textContent = 'Sending…'; showReqError('');
+    try {
+      const r = await api('/api/live/request', { method: 'POST', body: { tool: prep.tool, args, confirmed: true } });
+      const parsed = r.parsed || {};
+      const intentId = parsed.intentId || parsed.id;
+      const deeplink = parsed.deeplink;
+      finishRequestCreated({ kind, prep, intentId, deeplink });
+      btn.textContent = 'Sent ✓';
+    } catch (e) {
+      const parsed = e.body && e.body.parsed;
+      if (parsed && (parsed.intentId || parsed.deeplink)) {
+        // Write succeeded on Tangem but the MCP envelope failed validation — still show the request.
+        const intentId = parsed.intentId || parsed.id;
+        const deeplink = parsed.deeplink;
+        finishRequestCreated({ kind, prep, intentId, deeplink, warning: true });
+        btn.textContent = 'Sent ✓';
+      } else {
+        btn.disabled = false; btn.textContent = 'Send to Tangem app';
+        showReqError((e.body && (e.body.error || e.body.reason)) || e.message || 'Tangem rejected the request');
+      }
+    }
+  };
+}
+
+async function requestSend(asset) {
+  if (!asset) return;
+  const live = S.mode === 'live';
+  openModal(`<h2>Send ${esc(asset.symbol)}</h2><div class="sub">${live ? 'Tangem MCP · request only' : 'Preview · demo mode — nothing will be sent'}</div>
+    <div class="kv"><label>Asset</label><span>${esc(asset.symbol)} · ${esc(asset.chain)} · bal ${amt(asset.amount)}</span></div>
+    <div class="kv"><label>Amount</label><input class="txt" id="sendAmt" placeholder="0.0" value=""></div>
+    <div class="kv"><label>To address</label><input class="txt" id="sendTo" placeholder="Recipient address" style="width:100%"></div>
+    <div class="kv"><label>Memo (optional)</label><input class="txt" id="sendMemo" placeholder="Only if the recipient requires one"></div>
+    <p class="down" id="reqError" hidden></p>
+    <div id="reqBody"></div>
+    <div class="row"><button class="btn" data-close>Cancel</button>${live ? '<button class="btn primary" id="sendPrep">Review request</button>' : '<button class="btn gold" data-close>Got it</button>'}</div>`);
+  const prepBtn = $('#sendPrep'); if (!prepBtn) return;
+  prepBtn.onclick = async () => {
+    showReqError('');
+    const amount = ($('#sendAmt')?.value || '').trim();
+    const toAddress = ($('#sendTo')?.value || '').trim();
+    if (!amount || !toAddress) return showReqError('Enter an amount and a recipient address');
+    prepBtn.disabled = true; prepBtn.textContent = 'Preparing…';
+    let prep;
+    try {
+      prep = await api('/api/live/prepare-send', { method: 'POST', body: { symbol: asset.symbol, chain: asset.chain, amount, toAddress, memo: ($('#sendMemo')?.value || '').trim() || undefined, sendNotification: true } });
+    } catch (e) {
+      prep = { ok: false, reason: (e.body && (e.body.reason || e.body.error)) || e.message };
+    }
+    prepBtn.disabled = false; prepBtn.textContent = 'Review request';
+    if (!prep?.ok) { showReqError(prep?.reason || 'Cannot prepare this send'); return; }
+    paintPreparedModal('send', asset, prep);
+  };
+}
+
 
 // ── TAB 4: GUARDIAN ─────────────────────────────────────────────────────────
 const RULE_LABEL = { largeOutflow: 'Large outflow', airdrop: 'New token airdrop', unverified: 'Scam-looking token', newCounterparty: 'New recipient', spike: 'Unusual activity', concentration: 'Concentration', dust: 'Dust' };
@@ -645,7 +1107,7 @@ async function loadYields() {
 function idleYield() {
   const opts = (S.yields?.options || []);
   const best = (sym, chain) => opts.filter((o) => o.symbol === sym && (!chain || o.chain === chain)).sort((a, b) => b.apy - a.apy)[0] || opts.filter((o) => o.symbol === sym).sort((a, b) => b.apy - a.apy)[0];
-  return S.assets.filter((a) => a.valueUsd >= 50 && a.verified !== false && (STABLES.has(a.symbol) || STAKEABLE_IN_APP.has(a.symbol))).map((a) => ({ a, o: best(a.symbol, a.chain) })).filter((x) => x.o);
+  return S.assets.filter((a) => a.valueUsd >= 1 && a.verified !== false && (STABLES.has(a.symbol) || STAKEABLE_IN_APP.has(a.symbol))).map((a) => ({ a, o: best(a.symbol, a.chain) })).filter((x) => x.o);
 }
 function renderYield() {
   const el = $('#tab-yield'); if (!S.assets.length) { el.innerHTML = emptyState(); return; }
@@ -661,7 +1123,7 @@ function renderYield() {
     ${panel({ cls: 'cyan', dot: 'c', title: 'How it works', info: 'how-yield', sub: 'safety first', body: `<div class="note">Native staking (SOL, POL, TRX, TON…) runs <b>inside the Tangem app</b>. DeFi options need a swap/deposit that you approve on your card. The MCP itself can only request <b>swaps and transfers</b>.</div>` })}
   </div>
   <div class="grid g-2">
-    ${panel({ cls: 'gold', dot: 'g', title: 'Your idle assets', info: 'idle-assets', sub: 'best option per holding', wm: ex ? 'EXAMPLE' : '', body: idle.length ? `<div class="tbl-wrap"><table><thead><tr><th>Holding</th><th class="r">Value</th><th>Best option</th><th class="r">APY</th><th class="r">Est. / year</th></tr></thead><tbody>${idle.map(({ a, o }, i) => `<tr><td><div class="tok">${tokIc(a, i)}<div><b>${esc(a.symbol)}</b><small>${esc(a.chain)}</small></div></div></td><td class="r">${usd(a.valueUsd, 0)}</td><td>${esc(o.project)}${o.inApp ? ' <span class="chip cyan">in app</span>' : ''}</td><td class="r up">${o.apy.toFixed(2)}%</td><td class="r gold">+${usd(a.valueUsd * o.apy / 100, 0)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty"><b>Nothing idle</b>No stables or stakeable assets found</div>' })}
+    ${panel({ cls: 'gold', dot: 'g', title: 'Your idle assets', info: 'idle-assets', sub: 'best option per holding', wm: ex ? 'EXAMPLE' : '', body: idle.length ? `<div class="tbl-wrap"><table><thead><tr><th>Holding</th><th class="r">Value</th><th>Best option</th><th class="r">APY</th><th class="r">Est. / year</th><th>Action</th></tr></thead><tbody>${idle.map(({ a, o }, i) => `<tr><td><div class="tok">${tokIc(a, i)}<div><b>${esc(a.symbol)}</b><small>${esc(a.chain)}</small></div></div></td><td class="r">${usd(a.valueUsd, 0)}</td><td>${esc(o.project)}${o.inApp ? ' <span class="chip cyan">in app</span>' : ''}</td><td class="r up">${o.apy.toFixed(2)}%</td><td class="r gold">+${usd(a.valueUsd * o.apy / 100, 0)}</td><td><button type="button" class="btn sm" disabled title="Tangem MCP cannot deposit into yield protocols">Can\'t execute via MCP</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty"><b>Nothing idle</b>No stables or stakeable assets found</div>' })}
     ${panel({ cls: 'purple', title: 'Options for your tokens', info: 'yield-options', sub: ex ? 'example data — not live rates' : `source: ${esc(S.yields?.source)}`, right: ex ? '<span class="chip example">Example</span>' : '', wm: ex ? 'EXAMPLE' : '', body: `<div class="tbl-wrap" style="max-height:420px"><table><thead><tr><th>Token</th><th>Network</th><th>Protocol</th><th>Type</th><th class="r">APY</th><th class="r">TVL</th><th>Risk</th></tr></thead><tbody>${opts.filter((o) => S.assets.some((a) => a.symbol === o.symbol)).sort((a, b) => b.apy - a.apy).map((o) => `<tr><td><b style="color:var(--fg)">${esc(o.symbol)}</b></td><td>${esc(o.chain)}</td><td>${esc(o.project)}</td><td>${esc(o.kind)}</td><td class="r up">${o.apy.toFixed(2)}%</td><td class="r">${o.tvlUsd ? usd(o.tvlUsd, 0) : '—'}</td><td><span class="chip ${o.risk === 'Low' ? 'green' : 'amber'}">${esc(o.risk)}</span></td></tr>`).join('')}</tbody></table></div><div class="note" style="margin-top:8px">${ex ? 'EXAMPLE rates for the demo. LIVE mode pulls real pools from DeFiLlama for the tokens in your wallet.' : 'Rates change constantly; DYOR. Not financial advice.'}</div>` })}
   </div>`;
 }
@@ -750,7 +1212,7 @@ function agentReportView(r) {
   const model = r.sample ? 'Sample generator' : (r.model || r.provider || 'model');
   const rows = r.health.breakdown || [];
   return `
-  ${panel({ cls: 'core', dot: r.urgency === 'high' ? 'bad' : r.urgency === 'medium' ? 'wait' : 'ok', title: 'Agent report', info: 'agent-report', sub: `${fmtLocal(r.createdAt)} · ${r.trigger} · ${esc(model)}${r.ms ? ` · ${(r.ms / 1000).toFixed(1)}s` : ''}`, right: `${r.sample ? '<span class="chip example">Sample report</span>' : '<span class="chip green">DeepSeek</span>'}${r.walletSample ? '<span class="chip gold">Demo wallet</span>' : ''}<span class="chip ${urgCls(r.urgency)}">Urgency · ${esc(r.urgency)}</span>`, body: `<div class="rpt-meta"><span class="chip">Health ${r.health.score}/100</span><span class="chip">${esc(r.walletMode || (r.walletSample ? 'demo' : ''))}</span>${r.usage && r.usage.total_tokens ? `<span class="chip">${r.usage.total_tokens} tokens</span>` : ''}</div><div class="agent-summary md">${md(r.summary)}</div>` })}
+  ${panel({ cls: 'core', dot: r.urgency === 'high' ? 'bad' : r.urgency === 'medium' ? 'wait' : 'ok', title: 'Agent report', info: 'agent-report', sub: `${fmtLocal(r.createdAt)} · ${r.trigger} · ${esc(model)}${r.ms ? ` · ${(r.ms / 1000).toFixed(1)}s` : ''}`, right: `${r.sample ? '<span class="chip example">Sample report</span>' : '<span class="chip green">DeepSeek</span>'}${r.walletSample ? '<span class="chip gold">Demo wallet</span>' : ''}<span class="chip ${urgCls(r.urgency)}">Urgency · ${esc(r.urgency)}</span>`, body: `<div class="rpt-meta"><span class="chip">Health ${r.health.score}/100</span><span class="chip">${esc(r.walletMode || (r.walletSample ? 'demo' : ''))}</span>${r.usage && r.usage.total_tokens ? `<span class="chip">${r.usage.total_tokens.toLocaleString()} model tokens</span>` : ''}</div><div class="agent-summary md">${md(r.summary)}</div>` })}
   <div class="grid g-2 rpt-section">
     ${panel({ cls: 'cyan', dot: 'c', title: 'Health breakdown', info: 'health-breakdown', sub: 'every deduction listed', body: `<div class="ring-wrap">${ring(r.health.score, hc, 96, 'score')}<div class="md" style="flex:1">${md(r.health.explanation || 'No explanation returned.')}</div></div>
       <div style="margin-top:12px">${rows.length ? rows.map((x) => `<div class="bd-row"><span class="bd-i ${x.impact < 0 ? 'down' : x.impact > 0 ? 'up' : 'muted'}">${x.impact > 0 ? '+' : ''}${x.impact}</span><div><b>${esc(x.factor)}</b><div class="md">${md(x.detail)}</div></div></div>`).join('') : '<div class="empty"><b>No deductions</b>The analyst listed no score adjustments.</div>'}</div>` })}
@@ -809,16 +1271,20 @@ function renderConsole() {
   };
   $$('[data-tool]', el).forEach((d) => (d.onclick = () => { consoleSel = d.dataset.tool; renderConsole(); }));
   const run = $('#cRun', el); if (run) run.onclick = async () => {
+    if (/intent_create|send_transaction/.test(consoleSel || '')) {
+      $('#cOut').textContent = 'This tool creates a Tangem app request. Use Review Request on Rebalance (swaps) or Send on Holdings (transfers) so the arguments are schema-valid. The console will not send an intent from here.';
+      return;
+    }
     let args; try { args = JSON.parse($('#cArgs').value || '{}'); } catch { return toast('Args must be JSON'); }
     $('#cOut').textContent = 'Running…';
-    try { const r = await api('/api/live/call', { method: 'POST', body: { name: consoleSel, args } }); $('#cOut').textContent = JSON.stringify(r.parsed, null, 2); }
-    catch (e) { $('#cOut').textContent = 'Error: ' + e.message; }
+    try { const r = await api('/api/live/call', { method: 'POST', body: { name: consoleSel, args } }); $('#cOut').textContent = JSON.stringify(r.parsed, null, 2); if (r.result?.isError) { const msg = (r.result.content || []).map((c) => c.text).filter(Boolean).join('\n'); $('#cOut').textContent = 'Error: ' + (msg || JSON.stringify(r.parsed, null, 2)); } }
+    catch (e) { $('#cOut').textContent = 'Error: ' + ((e.body && e.body.error) || e.message); }
   };
 }
 
 // ── connect / import modals ─────────────────────────────────────────────────
 function openModal(html) { $('#modal').innerHTML = html; $('#modalBg').classList.add('show'); $$('[data-close]', $('#modal')).forEach((b) => (b.onclick = closeModal)); }
-function closeModal() { $('#modalBg').classList.remove('show'); }
+function closeModal() { stopStatusPoll(); $('#modalBg').classList.remove('show'); }
 $('#modalBg').onclick = (e) => { if (e.target.id === 'modalBg') closeModal(); };
 function openConnect() {
   openModal(`<h2>Connect Tangem MCP</h2><div class="sub">LIVE mode · ${esc(S.mcp.mcpUrl || 'https://mcp.tangem.org/mcp')}</div>
@@ -853,6 +1319,7 @@ function openImport() {
 
 // ── shell: header, ticker, chips, tabs, mode ────────────────────────────────
 function emptyState() {
+  if (S.mode === 'live' && S.mcp?.status === 'connected') return `<div class="panel core"><div class="empty" style="padding:60px"><b>No balances to show</b>The Tangem MCP is connected, but this snapshot has no amounts yet.<br>Refresh, or check the MCP console.</div></div>`;
   if (S.mode === 'live') return `<div class="panel core"><div class="empty" style="padding:60px"><b>Connect your Tangem wallet</b>LIVE mode reads your real balances through the Tangem MCP.<br>Every transaction still needs your card.<br><br><button class="btn primary" onclick="window.__connect()">Connect Tangem MCP</button> <button class="btn" onclick="window.__mode('demo')">Back to demo</button></div></div>`;
   return '<div class="loading"><span class="spin" style="border-color:rgba(255,255,255,.2);border-top-color:var(--cyan)"></span> Loading wallet…</div>';
 }
@@ -960,12 +1427,45 @@ async function load() {
     if (e.status === 409) { renderAll(); return; }
     toast(e.message); renderAll(); return;
   }
-  const syms = [...new Set(S.snap.assets.map((a) => a.symbol))];
+  const syms = priceSyms();
   const pr = await api(`/api/prices?symbols=${syms.join(',')}`).catch(() => ({ prices: {}, source: 'unavailable' }));
   S.prices = pr.prices; S.priceSource = pr.source; S.pricesAt = pr.at ? Date.parse(pr.at) : Date.now();
   enrich();
-  await loadYields();
+  ensureTargets();
+  await Promise.all([loadYields(), loadExpressPairs()]);
   renderAll();
+  fillMissingFees().catch(() => {});
+}
+async function fillMissingFees() {
+  const rows = mergedActivity().filter((t) => t.payinHash && t.feeUsd == null);
+  if (!rows.length) return;
+  let changed = false;
+  for (const t of rows) {
+    try {
+      const f = await api('/api/fees/lookup', {
+        method: 'POST',
+        body: {
+          payinHash: t.payinHash,
+          fromAmount: t.amount,
+          toAmount: t.toAmount,
+          fromSymbol: t.asset,
+          toSymbol: t.toAsset,
+          fromChain: t.fromChain || t.chain,
+          toChain: t.toChain,
+          time: t.time,
+        },
+      });
+      if (!f || f.feeUsd == null) continue;
+      t.fee = f.fee;
+      t.feeUsd = f.feeUsd;
+      t.spreadUsd = f.spreadUsd;
+      t.feeNote = f.feeNote;
+      t.feeBreakdown = f.feeBreakdown;
+      t.feeAsset = f.feeAsset;
+      changed = true;
+    } catch {}
+  }
+  if (changed) renderActivity();
 }
 async function setMode(m) {
   S.mode = m; localStorage.setItem('twc.mode', m === 'import' ? 'demo' : m);
@@ -990,5 +1490,5 @@ const qs = new URLSearchParams(location.search);
 if (qs.has('nosplash')) $('#splash').classList.add('go');
 const hashTab = location.hash.slice(1); if (hashTab && $(`#tab-${hashTab}`)) setTab(hashTab);
 await pollStatus();
-await setMode(qs.get('mode') || 'demo');
+await setMode(qs.get('mode') || localStorage.getItem('twc.mode') || 'demo');
 agentPoll();
